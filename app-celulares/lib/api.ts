@@ -6,25 +6,46 @@ async function base(): Promise<string> {
   return url;
 }
 
+const REQUEST_TIMEOUT_MS = 15000;
+
 async function get<T>(path: string): Promise<T> {
   const url = await base();
-  const res = await fetch(`${url}${path}`, { headers: { Accept: "application/json" } });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  const controller = new AbortController();
+  const t = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${url}${path}`, { headers: { Accept: "application/json" }, signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } catch (e: any) {
+    if (e?.name === "AbortError") throw new Error("timeout_servidor");
+    throw e;
+  } finally {
+    clearTimeout(t);
+  }
 }
 
 async function post<T>(path: string, body: Record<string, unknown>): Promise<T> {
   const url = await base();
-  const res = await fetch(`${url}${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({})) as { error?: string };
-    throw new Error(err.error ?? `HTTP ${res.status}`);
+  const controller = new AbortController();
+  const t = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${url}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({})) as { error?: string };
+      throw new Error(err.error ?? `HTTP ${res.status}`);
+    }
+    return await res.json();
+  } catch (e: any) {
+    if (e?.name === "AbortError") throw new Error("timeout_servidor");
+    throw e;
+  } finally {
+    clearTimeout(t);
   }
-  return res.json();
 }
 
 // --- Types ---

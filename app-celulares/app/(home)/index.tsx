@@ -9,6 +9,30 @@ import * as ImagePicker from "expo-image-picker";
 import { getSession, getCompanyInfo, saveCompanyInfo, EmployeeSession } from "@/lib/storage";
 import { fetchTodayCheckins, registerCheckin, fetchInfo, Checkin } from "@/lib/api";
 
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("timeout")), ms);
+    promise.then(v => { clearTimeout(t); resolve(v); }, e => { clearTimeout(t); reject(e); });
+  });
+}
+
+async function getLocationFast(): Promise<{ latitude: number; longitude: number }> {
+  // GPS puro (Accuracy.High) es lento o falla dentro de edificios/oficinas.
+  // Balanced usa WiFi/red celular ademas de GPS: mucho mas rapido y confiable en interiores.
+  try {
+    const loc = await withTimeout(
+      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+      8000
+    );
+    return loc.coords;
+  } catch {
+    // Ultimo recurso: usar ubicacion en cache si es reciente (evita bloquear al empleado)
+    const last = await Location.getLastKnownPositionAsync({ maxAge: 5 * 60 * 1000 });
+    if (last) return last.coords;
+    throw new Error("location_failed");
+  }
+}
+
 export default function CheckinScreen() {
   const [session, setSession] = useState<EmployeeSession | null>(null);
   const [checkins, setCheckins] = useState<Checkin[]>([]);
@@ -95,13 +119,13 @@ export default function CheckinScreen() {
 
     // ── Obtener ubicación ────────────────────────────
     try {
-      const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-      lat = loc.coords.latitude;
-      lng = loc.coords.longitude;
+      const coords = await getLocationFast();
+      lat = coords.latitude;
+      lng = coords.longitude;
     } catch {
       Alert.alert(
         "Error de ubicación",
-        "No se pudo obtener tu ubicación GPS. Verifica que el GPS esté activado e inténtalo de nuevo.",
+        "No se pudo obtener tu ubicación. Verifica que el GPS esté activado, acercate a una ventana e inténtalo de nuevo.",
         [{ text: "Entendido" }]
       );
       setLoading(false);
@@ -120,7 +144,9 @@ export default function CheckinScreen() {
       Alert.alert(nextType === "in" ? "Entrada registrada" : "Salida registrada", geoMsg);
     } catch (e: any) {
       const code = e?.message;
-      if (code === "location_required") {
+      if (code === "timeout_servidor") {
+        Alert.alert("Sin respuesta del servidor", "La conexion tardo demasiado. Verifica tu red e intenta de nuevo.");
+      } else if (code === "location_required") {
         Alert.alert("Ubicación requerida", "Activa la ubicación en Configuración para poder registrar tu asistencia.");
       } else if (code === "no_face_detected") {
         Alert.alert("Rostro no detectado", "No se detectó ningún rostro en la foto.\n\nAsegúrate de que tu cara esté visible y bien iluminada frente a la cámara.");
