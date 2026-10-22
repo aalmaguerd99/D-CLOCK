@@ -130,6 +130,8 @@ export interface CheckinResult {
   type: "in" | "out";
   timestamp: string;
   geofence_name: string | null;
+  already?: boolean;
+  offline?: boolean;
 }
 
 // --- API calls ---
@@ -206,9 +208,11 @@ export async function registerCheckin(
   type: "in" | "out",
   lat: number | null,
   lng: number | null,
-  photo: string | null
+  photo: string | null,
+  client_id?: string,
+  client_timestamp?: string
 ): Promise<CheckinResult> {
-  return post<CheckinResult>("/api/mobile/checkin", { employee_id, type, lat, lng, photo });
+  return post<CheckinResult>("/api/mobile/checkin", { employee_id, type, lat, lng, photo, client_id, client_timestamp });
 }
 
 export async function registerFace(

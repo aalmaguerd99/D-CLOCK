@@ -45,6 +45,20 @@ function nowMX() {
   return new Date().toLocaleString('sv', { timeZone: 'America/Mexico_City' });
 }
 
+// Checada offline: usa la hora del celular al momento de checar, no la de llegada al servidor.
+// Se acepta dentro de una ventana razonable (7 dias atras, 10 min adelante por desfase de reloj)
+// para evitar que un reloj roto o manipulado genere registros absurdos.
+function resolveCheckinTimestamp(clientTimestampIso) {
+  if (!clientTimestampIso) return { ts: nowMX(), offline: false };
+  const clientDate = new Date(clientTimestampIso);
+  if (isNaN(clientDate.getTime())) return { ts: nowMX(), offline: false };
+  const diffMs = Date.now() - clientDate.getTime();
+  const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000;
+  const TEN_MIN = 10 * 60 * 1000;
+  if (diffMs > SEVEN_DAYS || diffMs < -TEN_MIN) return { ts: nowMX(), offline: false };
+  return { ts: clientDate.toLocaleString('sv', { timeZone: 'America/Mexico_City' }), offline: true };
+}
+
 // ── Status ────────────────────────────────────────────
 app.get("/",           (req, res) => res.redirect("/api/status"));
 const APP_VERSION = require('../package.json').version;
@@ -484,13 +498,27 @@ function calcAttendanceStatus(delta, tolerance, faltaMins) {
 
 // ── Registrar checkin desde móvil ────────────────────
 app.post("/api/mobile/checkin", async (req, res) => {
-  const { employee_id, type, lat, lng, photo = null } = req.body;
+  const { employee_id, type, lat, lng, photo = null, client_id = null, client_timestamp = null } = req.body;
   if (!employee_id || !["in", "out"].includes(type))
     return res.status(400).json({ error: "Datos requeridos" });
 
   const db = DB.getDb();
   const emp = db.prepare("SELECT id, face_descriptor FROM employees WHERE id=? AND active=1").get(employee_id);
   if (!emp) return res.status(404).json({ error: "Empleado no encontrado" });
+
+  // ── Idempotencia: si ya se registro esta checada (reintento de la cola offline), regresar la existente ──
+  if (client_id) {
+    const existing = db.prepare("SELECT id, type, timestamp FROM check_ins WHERE client_id=?").get(client_id);
+    if (existing) {
+      const geo = db.prepare(`
+        SELECT g.name FROM check_ins ci LEFT JOIN geofences g ON g.id=ci.geofence_id WHERE ci.id=?
+      `).get(existing.id);
+      return res.json({
+        id: existing.id, type: existing.type === "entrada" ? "in" : "out", timestamp: existing.timestamp,
+        geofence_name: geo?.name || null, already: true,
+      });
+    }
+  }
 
   // ── Ubicación obligatoria ──────────────────────────
   if (lat == null || lng == null) {
@@ -528,10 +556,20 @@ app.post("/api/mobile/checkin", async (req, res) => {
   }
 
   const dbType = type === "in" ? "entrada" : "salida";
-  const ts = nowMX();
-  const result = db.prepare(
-    "INSERT INTO check_ins (employee_id, type, timestamp, latitude, longitude, photo, geofence_id, face_verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-  ).run(employee_id, dbType, ts, lat, lng, photo, geofence_id, face_verified);
+  const { ts, offline } = resolveCheckinTimestamp(client_timestamp);
+  let result;
+  try {
+    result = db.prepare(
+      "INSERT INTO check_ins (employee_id, type, timestamp, latitude, longitude, photo, geofence_id, face_verified, client_id, offline, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).run(employee_id, dbType, ts, lat, lng, photo, geofence_id, face_verified, client_id, offline ? 1 : 0, nowMX());
+  } catch (e) {
+    // Carrera entre dos reintentos de la cola offline con el mismo client_id: regresar la ya existente
+    if (client_id && /UNIQUE/i.test(e.message)) {
+      const existing = db.prepare("SELECT id, type, timestamp FROM check_ins WHERE client_id=?").get(client_id);
+      if (existing) return res.json({ id: existing.id, type: existing.type === "entrada" ? "in" : "out", timestamp: existing.timestamp, geofence_name, already: true });
+    }
+    throw e;
+  }
 
   let attendance_status = null, detected_schedule_id = null;
   if (dbType === 'entrada') {
@@ -546,7 +584,7 @@ app.post("/api/mobile/checkin", async (req, res) => {
   }
 
   const row = db.prepare("SELECT id, type, timestamp FROM check_ins WHERE id=?").get(result.lastInsertRowid);
-  res.json({ id: row.id, type: row.type === "entrada" ? "in" : "out", timestamp: row.timestamp, geofence_name, face_verified, attendance_status });
+  res.json({ id: row.id, type: row.type === "entrada" ? "in" : "out", timestamp: row.timestamp, geofence_name, face_verified, attendance_status, offline });
 });
 
 // ── Registro de rostro desde móvil ────────────────

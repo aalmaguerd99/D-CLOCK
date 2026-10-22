@@ -8,12 +8,21 @@ import * as Location from "expo-location";
 import * as ImagePicker from "expo-image-picker";
 import { getSession, getCompanyInfo, saveCompanyInfo, EmployeeSession } from "@/lib/storage";
 import { fetchTodayCheckins, registerCheckin, fetchInfo, Checkin } from "@/lib/api";
+import { enqueueCheckin, flushQueue, getQueueCount } from "@/lib/offlineQueue";
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new Error("timeout")), ms);
     promise.then(v => { clearTimeout(t); resolve(v); }, e => { clearTimeout(t); reject(e); });
   });
+}
+
+// Sin servidor configurado no hay a donde sincronizar despues: eso no es un problema
+// de red pasajero, hay que avisarle al empleado de una vez en vez de guardarlo en la cola.
+function isConnectivityError(e: any): boolean {
+  const msg = e?.message || "";
+  if (msg === "NO_SERVER") return false;
+  return msg === "timeout_servidor" || e?.name === "TypeError" || /network/i.test(msg);
 }
 
 async function getLocationFast(): Promise<{ latitude: number; longitude: number }> {
@@ -42,11 +51,22 @@ export default function CheckinScreen() {
   const [now, setNow] = useState(new Date());
   const [companyName, setCompanyName] = useState("D-CLOCK");
   const [companyLogo, setCompanyLogo] = useState<string | null>(null);
+  const [pendingCount, setPendingCount] = useState(0);
+
+  async function syncPending() {
+    const { synced } = await flushQueue();
+    setPendingCount(await getQueueCount());
+    if (synced > 0) await loadData();
+  }
 
   useFocusEffect(
     useCallback(() => {
       loadData();
-      const t = setInterval(() => setNow(new Date()), 30000);
+      syncPending();
+      const t = setInterval(() => {
+        setNow(new Date());
+        syncPending();
+      }, 30000);
       return () => clearInterval(t);
     }, [])
   );
@@ -133,10 +153,27 @@ export default function CheckinScreen() {
     }
 
     // ── Registrar check-in ───────────────────────────
+    const client_timestamp = new Date().toISOString();
     try {
       const b64 = result.assets[0].base64;
       const photo = b64 ? `data:image/jpeg;base64,${b64}` : null;
-      const res = await registerCheckin(session.id, nextType, lat, lng, photo);
+
+      let res;
+      try {
+        res = await registerCheckin(session.id, nextType, lat, lng, photo);
+      } catch (netErr: any) {
+        if (!isConnectivityError(netErr)) throw netErr;
+        // Sin conexion: se guarda localmente con la hora de ahora y se sube solo despues
+        await enqueueCheckin({ employee_id: session.id, type: nextType, lat, lng, photo, client_timestamp });
+        setPendingCount(await getQueueCount());
+        const horaLocal = new Date(client_timestamp).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit", hour12: true });
+        Alert.alert(
+          "Guardado sin conexion",
+          `Tu ${nextType === "in" ? "entrada" : "salida"} de las ${horaLocal} se guardo en el celular y se subira sola en cuanto haya señal.`
+        );
+        return;
+      }
+
       await loadData();
       const geoMsg = res.geofence_name
         ? `Ubicación: ${res.geofence_name}`
@@ -211,6 +248,15 @@ export default function CheckinScreen() {
         </Text>
       </View>
 
+      {pendingCount > 0 && (
+        <View style={styles.pendingBanner}>
+          <ActivityIndicator size="small" color="#92640a" />
+          <Text style={styles.pendingText}>
+            {pendingCount === 1 ? "1 registro guardado localmente" : `${pendingCount} registros guardados localmente`} — se subira{pendingCount === 1 ? "" : "n"} solo{pendingCount === 1 ? "" : "s"} al recuperar señal
+          </Text>
+        </View>
+      )}
+
       {/* Action button */}
       {fetchError ? (
         <TouchableOpacity style={[styles.actionBtn, styles.actionBtnDisabled]} onPress={loadData} activeOpacity={0.88}>
@@ -278,6 +324,12 @@ const styles = StyleSheet.create({
   statusRow: { flexDirection: "row", alignItems: "center", marginBottom: 32 },
   statusDot: { width: 7, height: 7, borderRadius: 4, marginRight: 8 },
   statusText: { fontSize: 11, fontWeight: "700", color: "#555", letterSpacing: 1.5 },
+
+  pendingBanner: {
+    flexDirection: "row", alignItems: "center", gap: 8,
+    backgroundColor: "#fdf3dd", borderRadius: 10, padding: 12, marginTop: -16, marginBottom: 24,
+  },
+  pendingText: { flex: 1, fontSize: 12, color: "#92640a", fontWeight: "600", lineHeight: 16 },
 
   actionBtn: {
     backgroundColor: "#1a1a1a",

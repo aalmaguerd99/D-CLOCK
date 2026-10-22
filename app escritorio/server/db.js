@@ -223,6 +223,11 @@ function init(dataDir) {
     // v1.5.91 — documentos RH con firma electrónica simple
     "CREATE TABLE IF NOT EXISTS hr_documents (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, description TEXT, file_name TEXT, file_type TEXT, file_data TEXT, created_by TEXT, created_at TEXT DEFAULT (datetime('now','localtime')), expires_at TEXT)",
     "CREATE TABLE IF NOT EXISTS hr_document_recipients (id INTEGER PRIMARY KEY AUTOINCREMENT, document_id INTEGER NOT NULL REFERENCES hr_documents(id) ON DELETE CASCADE, employee_id INTEGER NOT NULL REFERENCES employees(id), sent_at TEXT DEFAULT (datetime('now','localtime')), viewed_at TEXT, signed_at TEXT, signature_hash TEXT, device_info TEXT, UNIQUE(document_id, employee_id))",
+    // v1.5.95 — checadas offline: cola local en el celular que sincroniza al recuperar señal
+    "ALTER TABLE check_ins ADD COLUMN client_id TEXT",
+    "ALTER TABLE check_ins ADD COLUMN offline INTEGER DEFAULT 0",
+    "ALTER TABLE check_ins ADD COLUMN synced_at TEXT",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_checkins_client_id ON check_ins(client_id) WHERE client_id IS NOT NULL",
   ];
   for (const sql of migrations) {
     try { db.exec(sql); } catch {}
