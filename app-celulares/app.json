@@ -2,7 +2,7 @@
   "expo": {
     "name": "D-CLOCK",
     "slug": "dclock-mobile",
-    "version": "1.5.10",
+    "version": "1.5.11",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "dclock",
@@ -13,7 +13,7 @@
       "backgroundColor": "#F5F1EB"
     },
     "ios": {
-      "supportsTablet": false,
+      "supportsTablet": true,
       "bundleIdentifier": "com.d99tech.dclock",
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "D-CLOCK necesita tu ubicación para validar que estás en la zona de trabajo al registrar tu asistencia.",
@@ -62,6 +62,12 @@
         "expo-image-picker",
         {
           "cameraPermission": "D-CLOCK toma una foto para verificar tu identidad al registrar la asistencia."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "D-CLOCK usa la camara en Modo Checador Fisico para reconocer a los empleados automaticamente."
         }
       ],
       "expo-secure-store",

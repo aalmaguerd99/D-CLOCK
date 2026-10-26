@@ -120,6 +120,10 @@ export default function LoginScreen() {
           }
         </TouchableOpacity>
 
+        <TouchableOpacity style={styles.linkBtn} onPress={() => router.push("/kiosk")}>
+          <Text style={styles.linkText}>Modo Checador Fisico</Text>
+        </TouchableOpacity>
+
         <TouchableOpacity style={styles.linkBtn} onPress={handleChangeServer}>
           <Text style={styles.linkText}>Cambiar servidor</Text>
         </TouchableOpacity>

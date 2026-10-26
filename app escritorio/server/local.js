@@ -587,6 +587,70 @@ app.post("/api/mobile/checkin", async (req, res) => {
   res.json({ id: row.id, type: row.type === "entrada" ? "in" : "out", timestamp: row.timestamp, geofence_name, face_verified, attendance_status, offline });
 });
 
+// ── Modo Checador Fisico: identifica al empleado por su rostro (1:N) y marca entrada/salida solo ──
+// A diferencia del checkin movil (1:1, el empleado ya inicio sesion), aqui la cara ES la unica
+// identificacion, por eso el umbral de distancia es mas estricto que la verificacion normal.
+const KIOSK_FACE_THRESHOLD = 0.5;
+const KIOSK_COOLDOWN_SECONDS = 30;
+
+app.post("/api/mobile/kiosk/scan", async (req, res) => {
+  const { photo, device_id = null } = req.body;
+  if (!photo) return res.status(400).json({ error: "photo_required" });
+  if (!global.processFaceImage) return res.json({ matched: false, reason: "face_engine_unavailable" });
+
+  const captured = await global.processFaceImage(photo);
+  if (!captured) return res.json({ matched: false, reason: "no_face_detected" });
+
+  const db = DB.getDb();
+  const candidates = db.prepare(
+    "SELECT id, name, last_name, photo, face_descriptor FROM employees WHERE active=1 AND face_descriptor IS NOT NULL"
+  ).all();
+
+  let best = null, bestDist = Infinity;
+  for (const emp of candidates) {
+    try {
+      const dist = faceDistance(JSON.parse(emp.face_descriptor), captured);
+      if (dist < bestDist) { bestDist = dist; best = emp; }
+    } catch {}
+  }
+
+  if (!best || bestDist > KIOSK_FACE_THRESHOLD) {
+    return res.json({ matched: false, reason: "not_recognized" });
+  }
+
+  const empInfo = { id: best.id, name: best.name, last_name: best.last_name, photo: best.photo };
+
+  // Si la misma persona sigue frente a la camara, no duplicar el registro
+  const recent = db.prepare(
+    `SELECT type, timestamp FROM check_ins WHERE employee_id=? AND timestamp >= datetime('now','localtime','-${KIOSK_COOLDOWN_SECONDS} seconds') ORDER BY timestamp DESC LIMIT 1`
+  ).get(best.id);
+  if (recent) {
+    return res.json({ matched: true, employee: empInfo, type: recent.type === "entrada" ? "in" : "out", timestamp: recent.timestamp, already: true });
+  }
+
+  const today = nowMX().slice(0, 10);
+  const last = db.prepare("SELECT type FROM check_ins WHERE employee_id=? AND date(timestamp)=? ORDER BY timestamp DESC LIMIT 1").get(best.id, today);
+  const dbType = (!last || last.type === "salida") ? "entrada" : "salida";
+  const ts = nowMX();
+
+  const result = db.prepare(
+    "INSERT INTO check_ins (employee_id, type, timestamp, photo, face_verified, device_id) VALUES (?, ?, ?, ?, 1, ?)"
+  ).run(best.id, dbType, ts, photo, device_id ? `kiosk:${device_id}` : "kiosk");
+
+  let attendance_status = null;
+  if (dbType === "entrada") {
+    const allScheds = db.prepare("SELECT * FROM schedules").all();
+    const detected = detectShift(ts, allScheds);
+    if (detected) {
+      attendance_status = calcAttendanceStatus(detected.delta, detected.shift.tolerance_minutes, detected.shift.falta_minutes);
+      db.prepare("UPDATE check_ins SET attendance_status=?, detected_schedule_id=? WHERE id=?")
+        .run(attendance_status, detected.shift.id, result.lastInsertRowid);
+    }
+  }
+
+  res.json({ matched: true, employee: empInfo, type: dbType === "entrada" ? "in" : "out", timestamp: ts, attendance_status });
+});
+
 // ── Registro de rostro desde móvil ────────────────
 app.post("/api/mobile/register-face", async (req, res) => {
   const { employee_id, photo } = req.body;

@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useRouter } from "expo-router";
-import { getServerUrl, getSession } from "@/lib/storage";
+import { getServerUrl, getSession, isKioskMode } from "@/lib/storage";
 import { View, ActivityIndicator } from "react-native";
 
 export default function Index() {
@@ -11,6 +11,10 @@ export default function Index() {
       const url = await getServerUrl();
       if (!url) {
         router.replace("/setup");
+        return;
+      }
+      if (await isKioskMode()) {
+        router.replace("/kiosk");
         return;
       }
       const session = await getSession();

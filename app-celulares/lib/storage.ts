@@ -8,6 +8,8 @@ const KEYS = {
   EMPLOYEE_DATA: "employee_data",
   COMPANY_NAME: "company_name",
   COMPANY_LOGO: "company_logo",
+  KIOSK_MODE: "kiosk_mode_active",
+  KIOSK_DEVICE_NAME: "kiosk_device_name",
 } as const;
 
 export async function getServerUrl(): Promise<string | null> {
@@ -18,6 +20,20 @@ export async function setServerUrl(url: string): Promise<void> {
 }
 export async function clearServerUrl(): Promise<void> {
   await AsyncStorage.removeItem(KEYS.SERVER_URL);
+}
+
+export async function isKioskMode(): Promise<boolean> {
+  return (await AsyncStorage.getItem(KEYS.KIOSK_MODE)) === "1";
+}
+export async function setKioskMode(active: boolean): Promise<void> {
+  if (active) await AsyncStorage.setItem(KEYS.KIOSK_MODE, "1");
+  else await AsyncStorage.removeItem(KEYS.KIOSK_MODE);
+}
+export async function getKioskDeviceName(): Promise<string | null> {
+  return AsyncStorage.getItem(KEYS.KIOSK_DEVICE_NAME);
+}
+export async function setKioskDeviceName(name: string): Promise<void> {
+  await AsyncStorage.setItem(KEYS.KIOSK_DEVICE_NAME, name);
 }
 
 export interface EmployeeSession {

@@ -215,6 +215,20 @@ export async function registerCheckin(
   return post<CheckinResult>("/api/mobile/checkin", { employee_id, type, lat, lng, photo, client_id, client_timestamp });
 }
 
+export interface KioskScanResult {
+  matched: boolean;
+  reason?: "no_face_detected" | "not_recognized" | "face_engine_unavailable";
+  employee?: { id: number; name: string; last_name: string | null; photo: string | null };
+  type?: "in" | "out";
+  timestamp?: string;
+  already?: boolean;
+  attendance_status?: string | null;
+}
+
+export async function kioskScan(photo: string, device_id: string | null): Promise<KioskScanResult> {
+  return post<KioskScanResult>("/api/mobile/kiosk/scan", { photo, device_id });
+}
+
 export async function registerFace(
   employee_id: number,
   photo: string
