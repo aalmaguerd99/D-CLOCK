@@ -18,7 +18,7 @@ export async function POST(req: NextRequest) {
       const { rows } = await client.query(
         `SELECT l.id, l.license_key, l.status, l.tier, l.max_employees,
                 l.machine_id, l.activated_at, l.expires_at,
-                c.name AS company_name
+                c.name AS company_name, c.razon_social
          FROM licenses l
          JOIN companies c ON c.id = l.company_id
          WHERE l.license_key = $1`,
