@@ -20,8 +20,15 @@ async function getDescriptor(imageBase64) {
     const img = new Image();
     img.onload = async () => {
       try {
+        // inputSize mas grande que el del checador en vivo (224): aqui no hay
+        // tiempo real que cuidar, es un solo frame de una selfie de celular
+        // (mala luz/angulo/cara chica en el encuadre son mas comunes que en
+        // una webcam), asi que vale la pena mas resolucion para detectarla.
+        // scoreThreshold 0.5 (igual que el checador de escritorio): con 0.3 el
+        // kiosko disparaba con solo un cachete o una cara de reojo asomandose
+        // al encuadre, generando checadas con deteccion debil/parcial.
         const det = await faceapi
-          .detectSingleFace(img, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.5 }))
+          .detectSingleFace(img, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.5 }))
           .withFaceLandmarks()
           .withFaceDescriptor();
         resolve(det ? Array.from(det.descriptor) : null);

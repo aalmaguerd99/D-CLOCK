@@ -1,5 +1,7 @@
 import { getServerUrl } from "./storage";
 
+export type CheckinType = "in" | "out" | "break_start" | "break_end";
+
 async function base(): Promise<string> {
   const url = await getServerUrl();
   if (!url) throw new Error("NO_SERVER");
@@ -54,6 +56,7 @@ export interface ServerInfo {
   company_name: string;
   logo: string | null;
   version: string;
+  history_limit_days: number | null;
 }
 
 export interface AuthEmployee {
@@ -87,7 +90,7 @@ export interface TeamMember {
   employee_number: string;
   photo: string | null;
   job_title: string | null;
-  last_type: "entrada" | "salida" | null;
+  last_type: "entrada" | "salida" | "inicio_descanso" | "fin_descanso" | null;
   last_time: string | null;
 }
 
@@ -116,7 +119,7 @@ export interface AdminCheckin {
 export interface Checkin {
   id: number;
   employee_id: number;
-  type: "in" | "out";
+  type: CheckinType;
   timestamp: string;
   latitude: number | null;
   longitude: number | null;
@@ -127,11 +130,12 @@ export interface Checkin {
 
 export interface CheckinResult {
   id: number;
-  type: "in" | "out";
+  type: CheckinType;
   timestamp: string;
   geofence_name: string | null;
   already?: boolean;
   offline?: boolean;
+  privacy_notice_pending?: boolean;
 }
 
 // --- API calls ---
@@ -205,28 +209,61 @@ export async function fetchTodayCheckins(employee_id: number, date?: string): Pr
 
 export async function registerCheckin(
   employee_id: number,
-  type: "in" | "out",
+  type: CheckinType,
   lat: number | null,
   lng: number | null,
   photo: string | null,
   client_id?: string,
-  client_timestamp?: string
+  client_timestamp?: string,
+  accuracy?: number | null
 ): Promise<CheckinResult> {
-  return post<CheckinResult>("/api/mobile/checkin", { employee_id, type, lat, lng, photo, client_id, client_timestamp });
+  return post<CheckinResult>("/api/mobile/checkin", { employee_id, type, lat, lng, accuracy, photo, client_id, client_timestamp });
 }
 
 export interface KioskScanResult {
   matched: boolean;
   reason?: "no_face_detected" | "not_recognized" | "face_engine_unavailable";
   employee?: { id: number; name: string; last_name: string | null; photo: string | null };
-  type?: "in" | "out";
+  type?: CheckinType;
   timestamp?: string;
   already?: boolean;
   attendance_status?: string | null;
+  needs_choice?: boolean;
+  options?: { type: CheckinType; label: string }[];
+  needs_privacy_notice?: boolean;
+  notice?: string;
+  error?: string;
+  message?: string;
 }
 
-export async function kioskScan(photo: string, device_id: string | null): Promise<KioskScanResult> {
-  return post<KioskScanResult>("/api/mobile/kiosk/scan", { photo, device_id });
+export async function acceptPrivacyNotice(employee_id: number): Promise<{ ok: boolean }> {
+  return post<{ ok: boolean }>("/api/privacy-notice/accept", { employee_id });
+}
+
+export async function fetchPrivacyNotice(): Promise<{ text: string }> {
+  return get<{ text: string }>("/api/privacy-notice");
+}
+
+export async function kioskScan(
+  photo: string,
+  device_id: string | null,
+  coords?: { lat: number | null; lng: number | null; accuracy: number | null }
+): Promise<KioskScanResult> {
+  return post<KioskScanResult>("/api/mobile/kiosk/scan", {
+    photo, device_id, lat: coords?.lat ?? null, lng: coords?.lng ?? null, accuracy: coords?.accuracy ?? null,
+  });
+}
+
+export async function kioskConfirm(
+  employee_id: number,
+  type: CheckinType,
+  photo: string,
+  device_id: string | null,
+  coords?: { lat: number | null; lng: number | null; accuracy: number | null }
+): Promise<KioskScanResult> {
+  return post<KioskScanResult>("/api/mobile/kiosk/confirm", {
+    employee_id, type, photo, device_id, lat: coords?.lat ?? null, lng: coords?.lng ?? null, accuracy: coords?.accuracy ?? null,
+  });
 }
 
 export async function registerFace(
@@ -294,6 +331,9 @@ export interface VacationRequest {
   end_date: string;
   days_count: number;
   status: "pending" | "approved" | "rejected";
+  type?: "vacation" | "incapacidad" | "permiso";
+  attachment?: string | null;
+  attachment_name?: string | null;
   notes: string | null;
   requested_at: string;
   reviewed_at: string | null;
@@ -323,6 +363,26 @@ export async function submitVacationRequest(
     start_date,
     end_date,
     days_count,
+    notes: notes ?? null,
+  });
+}
+
+export async function submitIncapacidadRequest(
+  employee_id: number,
+  start_date: string,
+  end_date: string,
+  days_count: number,
+  attachment: string,
+  attachment_name?: string,
+  notes?: string
+): Promise<{ id: number; ok: boolean; error?: string }> {
+  return post<{ id: number; ok: boolean; error?: string }>("/api/mobile/incapacidad/request", {
+    employee_id,
+    start_date,
+    end_date,
+    days_count,
+    attachment,
+    attachment_name: attachment_name ?? null,
     notes: notes ?? null,
   });
 }

@@ -10,6 +10,7 @@ const KEYS = {
   COMPANY_LOGO: "company_logo",
   KIOSK_MODE: "kiosk_mode_active",
   KIOSK_DEVICE_NAME: "kiosk_device_name",
+  LAST_CHECKIN_TODAY: "last_checkin_today",
 } as const;
 
 export async function getServerUrl(): Promise<string | null> {
@@ -99,6 +100,26 @@ export async function clearSession(): Promise<void> {
   await SecureStore.deleteItemAsync(KEYS.EMPLOYEE_ID);
   await SecureStore.deleteItemAsync(KEYS.EMPLOYEE_NUMBER);
   await AsyncStorage.removeItem(KEYS.EMPLOYEE_DATA);
+}
+
+// Ultimo tipo de checada del dia, guardado localmente para que el checador sepa que
+// boton(es) ofrecer aun si no hay conexion al abrir la app (sin esto, sin wifi al
+// abrir la app no habia forma de saber si ya habian checado entrada, y el boton de
+// checar quedaba bloqueado por completo en vez de solo guardar local y luego sincronizar).
+export async function cacheLastCheckinToday(type: string): Promise<void> {
+  const today = new Date().toISOString().slice(0, 10);
+  await AsyncStorage.setItem(KEYS.LAST_CHECKIN_TODAY, JSON.stringify({ date: today, type }));
+}
+export async function getCachedLastCheckinToday(): Promise<string | null> {
+  try {
+    const raw = await AsyncStorage.getItem(KEYS.LAST_CHECKIN_TODAY);
+    if (!raw) return null;
+    const { date, type } = JSON.parse(raw);
+    const today = new Date().toISOString().slice(0, 10);
+    return date === today ? type : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function saveCompanyInfo(info: { company_name: string; logo: string | null }): Promise<void> {

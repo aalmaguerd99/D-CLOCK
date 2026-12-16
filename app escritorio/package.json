@@ -1,6 +1,6 @@
 {
   "name": "dclock-desktop",
-  "version": "1.5.96",
+  "version": "1.7.46",
   "description": "D-CLOCK — Sistema de Checador Empresarial",
   "main": "main.js",
   "scripts": {
@@ -14,9 +14,13 @@
     "dotenv": "^16.3.1",
     "electron-updater": "^6.8.9",
     "express": "^4.18.2",
+    "mssql": "^12.8.4",
     "nat-api": "^0.3.1",
+    "nodemailer": "^10.6.3",
     "passkit-generator": "^3.5.7",
-    "qrcode": "^1.5.4"
+    "qrcode": "^1.5.4",
+    "selfsigned": "^5.5.0",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "electron": "^31.7.7",
@@ -67,6 +71,7 @@
       "repo": "D-CLOCK"
     },
     "nsis": {
+      "include": "assets/installer.nsh",
       "artifactName": "D-CLOCK-Setup-${version}.${ext}",
       "oneClick": true,
       "perMachine": false,

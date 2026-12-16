@@ -1,18 +1,29 @@
 import {
   View, Text, StyleSheet, TouchableOpacity, Modal, TextInput,
-  Alert, ActivityIndicator, Platform,
+  Alert, ActivityIndicator, Platform, ScrollView,
 } from "react-native";
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useRouter } from "expo-router";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { useKeepAwake } from "expo-keep-awake";
-import { kioskScan, authEmployee, KioskScanResult } from "@/lib/api";
+import * as Location from "expo-location";
+import { kioskScan, kioskConfirm, authEmployee, acceptPrivacyNotice, KioskScanResult, CheckinType } from "@/lib/api";
 import { getServerUrl, getKioskDeviceName, setKioskDeviceName, setKioskMode } from "@/lib/storage";
 
 const SCAN_INTERVAL_MS = 2500;
 const SUCCESS_DISPLAY_MS = 4500;
+const BLOCKED_DISPLAY_MS = 5000;
+const CHOICE_TIMEOUT_MS = 20000;
 const EXIT_TAPS_NEEDED = 5;
 const EXIT_TAP_WINDOW_MS = 3000;
+const LOCATION_REFRESH_MS = 2 * 60 * 1000;
+
+// Con 4 tipos de checada ya no se puede adivinar solo (desde "entrada" hay dos
+// acciones validas: salida o iniciar descanso), asi que cuando el backend manda
+// needs_choice el kiosko le pregunta al empleado en vez de registrar directo.
+const TYPE_LABEL: Record<CheckinType, string> = {
+  in: "ENTRADA", out: "SALIDA", break_start: "INICIO DE DESCANSO", break_end: "FIN DE DESCANSO",
+};
 
 export default function KioskScreen() {
   useKeepAwake();
@@ -24,10 +35,24 @@ export default function KioskScreen() {
   const [deviceName, setDeviceNameState] = useState<string | null | undefined>(undefined);
   const [nameDraft, setNameDraft] = useState("");
 
+  // Activar el Modo Checador Fisico tambien requiere un admin — si no, cualquiera
+  // con la app podria convertir su celular en un checador fisico sin autorizacion.
+  const [activatorAuthed, setActivatorAuthed] = useState(false);
+  const [activatorEmpNumber, setActivatorEmpNumber] = useState("");
+  const [activatorPin, setActivatorPin] = useState("");
+  const [activatorLoading, setActivatorLoading] = useState(false);
+  const [activatorError, setActivatorError] = useState<string | null>(null);
+
   const [now, setNow] = useState(new Date());
-  const [status, setStatus] = useState<"scanning" | "busy" | "result">("scanning");
+  const [status, setStatus] = useState<"scanning" | "busy" | "choice" | "result" | "blocked" | "privacy">("scanning");
   const [result, setResult] = useState<KioskScanResult | null>(null);
+  const [blockedMsg, setBlockedMsg] = useState<string | null>(null);
+  const [pendingPhoto, setPendingPhoto] = useState<string | null>(null);
   const busyRef = useRef(false);
+  const choiceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const coordsRef = useRef<{ lat: number | null; lng: number | null; accuracy: number | null }>({
+    lat: null, lng: null, accuracy: null,
+  });
 
   const [exitModal, setExitModal] = useState(false);
   const [exitEmpNumber, setExitEmpNumber] = useState("");
@@ -50,30 +75,116 @@ export default function KioskScreen() {
     return () => clearInterval(t);
   }, []);
 
+  // El checador fisico tambien debe respetar la geocerca del horario: sin esto, un
+  // celular puesto en modo kiosko podria "casarse" con el checador y dejar checar
+  // desde cualquier lado. Se captura la ubicacion aqui (no en cada escaneo, para no
+  // hacer lenta la camara) y se manda con cada checada.
+  useEffect(() => {
+    if (!deviceName) return;
+    let cancelled = false;
+    async function refreshLocation() {
+      try {
+        const { status: locStatus } = await Location.requestForegroundPermissionsAsync();
+        if (locStatus !== "granted") return;
+        const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        if (!cancelled) {
+          coordsRef.current = { lat: loc.coords.latitude, lng: loc.coords.longitude, accuracy: loc.coords.accuracy ?? null };
+        }
+      } catch {
+        // si falla se reintenta en el siguiente ciclo; el servidor solo bloquea
+        // si el horario exige geocerca y no hay ninguna coordenada reciente
+      }
+    }
+    refreshLocation();
+    const t = setInterval(refreshLocation, LOCATION_REFRESH_MS);
+    return () => { cancelled = true; clearInterval(t); };
+  }, [deviceName]);
+
   const doScan = useCallback(async () => {
     if (busyRef.current || !cameraReady || !camRef.current) return;
     busyRef.current = true;
     try {
       const photo = await camRef.current.takePictureAsync({ quality: 0.4, base64: true, skipProcessing: true });
       if (!photo?.base64) return;
-      const res = await kioskScan(`data:image/jpeg;base64,${photo.base64}`, deviceName ?? null);
-      if (res.matched) {
+      const dataUri = `data:image/jpeg;base64,${photo.base64}`;
+      const res = await kioskScan(dataUri, deviceName ?? null, coordsRef.current);
+      if (res.needs_privacy_notice && res.employee) {
+        setResult(res);
+        setStatus("privacy");
+      } else if (res.needs_choice && res.employee) {
+        setPendingPhoto(dataUri);
+        setResult(res);
+        setStatus("choice");
+        if (choiceTimerRef.current) clearTimeout(choiceTimerRef.current);
+        choiceTimerRef.current = setTimeout(() => { setStatus("scanning"); setResult(null); setPendingPhoto(null); }, CHOICE_TIMEOUT_MS);
+      } else if (res.matched) {
         setResult(res);
         setStatus("result");
         setTimeout(() => { setStatus("scanning"); setResult(null); }, SUCCESS_DISPLAY_MS);
       }
-    } catch {
-      // fallo silencioso: se reintenta en el siguiente ciclo, esto corre desatendido
+    } catch (e: any) {
+      if (e?.message === "fuera_de_geocerca") {
+        setBlockedMsg("Este dispositivo esta fuera de la zona de trabajo. No se puede registrar asistencia aqui.");
+        setStatus("blocked");
+        setTimeout(() => { setStatus("scanning"); setBlockedMsg(null); }, BLOCKED_DISPLAY_MS);
+      } else if (e?.message === "limite_horas_alcanzado") {
+        setBlockedMsg("Ya se alcanzó la jornada máxima de horas permitida hoy.");
+        setStatus("blocked");
+        setTimeout(() => { setStatus("scanning"); setBlockedMsg(null); }, BLOCKED_DISPLAY_MS);
+      }
+      // otros errores: fallo silencioso, se reintenta en el siguiente ciclo (corre desatendido)
     } finally {
       busyRef.current = false;
     }
   }, [cameraReady, deviceName]);
+
+  async function handleChoice(type: CheckinType) {
+    if (choiceTimerRef.current) clearTimeout(choiceTimerRef.current);
+    const empId = result?.employee?.id;
+    if (!empId || !pendingPhoto) return;
+    setStatus("busy");
+    try {
+      const res = await kioskConfirm(empId, type, pendingPhoto, deviceName ?? null, coordsRef.current);
+      if (res.needs_privacy_notice) {
+        setResult(res);
+        setStatus("privacy");
+        return;
+      }
+      setResult(res);
+      setStatus("result");
+      setTimeout(() => { setStatus("scanning"); setResult(null); setPendingPhoto(null); }, SUCCESS_DISPLAY_MS);
+    } catch (e: any) {
+      setPendingPhoto(null);
+      if (e?.message === "fuera_de_geocerca") {
+        setBlockedMsg("Este dispositivo esta fuera de la zona de trabajo. No se puede registrar asistencia aqui.");
+        setStatus("blocked");
+        setTimeout(() => { setStatus("scanning"); setBlockedMsg(null); }, BLOCKED_DISPLAY_MS);
+      } else if (e?.message === "limite_horas_alcanzado") {
+        setBlockedMsg("Ya se alcanzó la jornada máxima de horas permitida hoy.");
+        setStatus("blocked");
+        setTimeout(() => { setStatus("scanning"); setBlockedMsg(null); }, BLOCKED_DISPLAY_MS);
+      } else {
+        setStatus("scanning"); setResult(null);
+      }
+    }
+  }
 
   useEffect(() => {
     if (!deviceName || status !== "scanning") return;
     const t = setInterval(doScan, SCAN_INTERVAL_MS);
     return () => clearInterval(t);
   }, [deviceName, status, doScan]);
+
+  // Aviso de privacidad de datos biometricos — se muestra una sola vez por empleado
+  // antes de usar su rostro, requerido por ley (DOF 16/12/2026, Decima).
+  async function handleAcceptPrivacyNotice() {
+    const empId = result?.employee?.id;
+    setStatus("scanning");
+    setResult(null);
+    setPendingPhoto(null);
+    if (!empId) return;
+    try { await acceptPrivacyNotice(empId); } catch {}
+  }
 
   function handleCornerTap() {
     tapCountRef.current += 1;
@@ -112,8 +223,66 @@ export default function KioskScreen() {
     setDeviceNameState(nameDraft.trim());
   }
 
+  async function handleActivatorAuth() {
+    if (!activatorEmpNumber.trim() || !activatorPin.trim()) return;
+    setActivatorLoading(true);
+    setActivatorError(null);
+    try {
+      const emp = await authEmployee(activatorEmpNumber.trim(), activatorPin.trim());
+      if (!emp.is_admin) {
+        setActivatorError("Solo un administrador puede activar el Modo Checador Fisico.");
+        return;
+      }
+      setActivatorAuthed(true);
+    } catch (e: any) {
+      setActivatorError(e?.message ?? "No se pudo verificar");
+    } finally {
+      setActivatorLoading(false);
+    }
+  }
+
   const timeStr = now.toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true });
   const dateStr = now.toLocaleDateString("es-MX", { weekday: "long", day: "numeric", month: "long" });
+
+  // ── Paso 0: solo un administrador puede activar el Modo Checador Fisico ──
+  if (deviceName === null && !activatorAuthed) {
+    return (
+      <View style={styles.setupContainer}>
+        <Text style={styles.setupTitle}>Modo Checador Fisico</Text>
+        <Text style={styles.setupSub}>
+          Activar este modo requiere numero de empleado y PIN de un administrador.
+        </Text>
+        <TextInput
+          style={styles.setupInput}
+          placeholder="Numero de empleado"
+          placeholderTextColor="#999"
+          value={activatorEmpNumber}
+          onChangeText={setActivatorEmpNumber}
+          autoCapitalize="characters"
+        />
+        <TextInput
+          style={styles.setupInput}
+          placeholder="PIN"
+          placeholderTextColor="#999"
+          value={activatorPin}
+          onChangeText={setActivatorPin}
+          secureTextEntry
+          keyboardType="number-pad"
+        />
+        {activatorError ? <Text style={styles.setupErrorText}>{activatorError}</Text> : null}
+        <TouchableOpacity
+          style={[styles.setupBtn, (!activatorEmpNumber.trim() || !activatorPin.trim()) && styles.setupBtnDisabled]}
+          onPress={handleActivatorAuth}
+          disabled={activatorLoading || !activatorEmpNumber.trim() || !activatorPin.trim()}
+        >
+          {activatorLoading ? <ActivityIndicator color="#fff" /> : <Text style={styles.setupBtnText}>Verificar</Text>}
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.setupCancel} onPress={() => router.replace("/login")}>
+          <Text style={styles.setupCancelText}>Cancelar</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   // ── Paso 1: nombrar el dispositivo antes de activar el kiosko ──
   if (deviceName === null) {
@@ -172,7 +341,7 @@ export default function KioskScreen() {
 
       {/* Overlay oscuro con guia */}
       <View style={styles.overlay} pointerEvents="none">
-        <View style={[styles.faceGuide, status === "result" && styles.faceGuideSuccess]} />
+        <View style={[styles.faceGuide, status !== "scanning" && styles.faceGuideSuccess]} />
       </View>
 
       {/* Header */}
@@ -194,8 +363,8 @@ export default function KioskScreen() {
           <Text style={styles.resultName}>
             {result.employee.name}{result.employee.last_name ? ` ${result.employee.last_name}` : ""}
           </Text>
-          <Text style={[styles.resultType, result.type === "in" ? styles.resultIn : styles.resultOut]}>
-            {result.already ? "YA REGISTRADO" : result.type === "in" ? "ENTRADA REGISTRADA" : "SALIDA REGISTRADA"}
+          <Text style={[styles.resultType, (result.type === "out" || result.type === "break_start") ? styles.resultOut : styles.resultIn]}>
+            {result.already ? `YA REGISTRADO (${TYPE_LABEL[result.type ?? "in"]})` : `${TYPE_LABEL[result.type ?? "in"]} REGISTRADA`}
           </Text>
           {result.timestamp ? (
             <Text style={styles.resultTime}>
@@ -205,8 +374,57 @@ export default function KioskScreen() {
         </View>
       )}
 
-      {/* Salida oculta: 5 toques en la esquina */}
+      {status === "choice" && result?.employee && (
+        <View style={styles.resultCard}>
+          <Text style={styles.resultName}>
+            {result.employee.name}{result.employee.last_name ? ` ${result.employee.last_name}` : ""}
+          </Text>
+          <Text style={styles.choicePrompt}>¿Qué vas a registrar?</Text>
+          <View style={styles.choiceRow}>
+            {(result.options ?? []).map(opt => (
+              <TouchableOpacity key={opt.type} style={styles.choiceBtn} onPress={() => handleChoice(opt.type)}>
+                <Text style={styles.choiceBtnText}>{opt.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+      )}
+
+      {status === "privacy" && result?.employee && (
+        <View style={styles.privacyCard}>
+          <Text style={styles.resultName}>
+            {result.employee.name}{result.employee.last_name ? ` ${result.employee.last_name}` : ""}
+          </Text>
+          <ScrollView style={styles.privacyScroll}>
+            <Text style={styles.privacyText}>{result.notice}</Text>
+          </ScrollView>
+          <TouchableOpacity style={styles.privacyBtn} onPress={handleAcceptPrivacyNotice}>
+            <Text style={styles.choiceBtnText}>Entendido, acepto</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {status === "busy" && (
+        <View style={styles.resultCard} pointerEvents="none">
+          <ActivityIndicator color="#fff" size="large" />
+        </View>
+      )}
+
+      {status === "blocked" && (
+        <View style={styles.resultCard} pointerEvents="none">
+          <Text style={styles.blockedTitle}>FUERA DE ZONA</Text>
+          <Text style={styles.blockedText}>{blockedMsg}</Text>
+        </View>
+      )}
+
+      {/* Salida oculta: 5 toques en la esquina (se deja como respaldo) */}
       <TouchableOpacity style={styles.exitCorner} onPress={handleCornerTap} activeOpacity={1} />
+
+      {/* Boton visible para salir — antes solo existia el toque oculto y nadie
+          sabia como regresar; sigue pidiendo PIN de administrador abajo */}
+      <TouchableOpacity style={styles.exitBtn} onPress={() => setExitModal(true)}>
+        <Text style={styles.exitBtnText}>‹ Salir</Text>
+      </TouchableOpacity>
 
       <Modal visible={exitModal} transparent animationType="fade" onRequestClose={() => setExitModal(false)}>
         <View style={styles.modalBackdrop}>
@@ -257,9 +475,11 @@ const styles = StyleSheet.create({
     fontSize: 16, color: "#fff", backgroundColor: "#262626", marginBottom: 20, textAlign: "center",
   },
   setupBtn: { backgroundColor: "#2563EB", borderRadius: 10, paddingVertical: 18, alignItems: "center" },
+  setupBtnDisabled: { opacity: 0.5 },
   setupBtnText: { color: "#fff", fontSize: 15, fontWeight: "800", letterSpacing: 0.5 },
   setupCancel: { marginTop: 20, alignItems: "center" },
   setupCancelText: { color: "#777", fontSize: 13 },
+  setupErrorText: { color: "#ef4444", fontSize: 13, textAlign: "center", marginBottom: 14 },
 
   overlay: { ...StyleSheet.absoluteFillObject, justifyContent: "center", alignItems: "center" },
   faceGuide: {
@@ -288,8 +508,29 @@ const styles = StyleSheet.create({
   resultIn: { color: "#22c55e" },
   resultOut: { color: "#ef4444" },
   resultTime: { color: "rgba(255,255,255,0.6)", fontSize: 13, fontVariant: ["tabular-nums"] },
+  blockedTitle: { color: "#ef4444", fontSize: 16, fontWeight: "900", letterSpacing: 1, marginBottom: 8 },
+  blockedText: { color: "#fff", fontSize: 14, textAlign: "center", lineHeight: 20 },
+
+  choicePrompt: { color: "rgba(255,255,255,0.7)", fontSize: 13, marginBottom: 14, textAlign: "center" },
+  choiceRow: { flexDirection: "row", gap: 10 },
+  choiceBtn: { backgroundColor: "#2563EB", borderRadius: 10, paddingVertical: 14, paddingHorizontal: 18 },
+  choiceBtnText: { color: "#fff", fontSize: 14, fontWeight: "800", letterSpacing: 0.3 },
+
+  privacyCard: {
+    position: "absolute", bottom: 60, alignSelf: "center",
+    backgroundColor: "rgba(0,0,0,0.88)", paddingHorizontal: 24, paddingVertical: 22, borderRadius: 18,
+    alignItems: "center", width: "86%", maxHeight: "70%",
+  },
+  privacyScroll: { maxHeight: 220, marginBottom: 14 },
+  privacyText: { color: "rgba(255,255,255,0.85)", fontSize: 13, lineHeight: 19 },
+  privacyBtn: { backgroundColor: "#2563EB", borderRadius: 10, paddingVertical: 14, paddingHorizontal: 28 },
 
   exitCorner: { position: "absolute", top: 0, left: 0, width: 70, height: 70 },
+  exitBtn: {
+    position: "absolute", top: Platform.OS === "ios" ? 60 : 32, left: 16,
+    backgroundColor: "rgba(0,0,0,0.4)", borderRadius: 20, paddingVertical: 8, paddingHorizontal: 14,
+  },
+  exitBtnText: { color: "rgba(255,255,255,0.75)", fontSize: 13, fontWeight: "700" },
 
   modalBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.7)", justifyContent: "center", alignItems: "center" },
   modalCard: { width: "85%", backgroundColor: "#1f1f1f", borderRadius: 16, padding: 24 },

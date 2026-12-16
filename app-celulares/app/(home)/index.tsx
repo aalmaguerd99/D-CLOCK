@@ -1,14 +1,37 @@
 import {
   View, Text, StyleSheet, ScrollView, Alert, ActivityIndicator,
-  TouchableOpacity, Image,
+  TouchableOpacity, Image, Modal,
 } from "react-native";
 import { useState, useCallback } from "react";
 import { useFocusEffect } from "expo-router";
 import * as Location from "expo-location";
 import * as ImagePicker from "expo-image-picker";
-import { getSession, getCompanyInfo, saveCompanyInfo, EmployeeSession } from "@/lib/storage";
-import { fetchTodayCheckins, registerCheckin, fetchInfo, Checkin } from "@/lib/api";
-import { enqueueCheckin, flushQueue, getQueueCount } from "@/lib/offlineQueue";
+import {
+  getSession, getCompanyInfo, saveCompanyInfo, EmployeeSession,
+  cacheLastCheckinToday, getCachedLastCheckinToday,
+} from "@/lib/storage";
+import { fetchTodayCheckins, registerCheckin, fetchInfo, fetchPrivacyNotice, acceptPrivacyNotice, Checkin, CheckinType } from "@/lib/api";
+import { enqueueCheckin, flushQueue, getQueueCount, makeClientId } from "@/lib/offlineQueue";
+
+// Que boton(es) ofrecer segun la ultima checada del dia. Con 4 tipos ya no se puede
+// adivinar solo (desde "entrada" hay dos acciones validas: salida o iniciar descanso),
+// por eso el empleado elige entre 1-2 botones en vez del boton unico de antes.
+const ACTION_LABELS: Record<CheckinType, { title: string; sub: string; log: string; color: string }> = {
+  in:          { title: "ENTRADA",  sub: "Toca para tomar foto y fichar", log: "ENTRADA",         color: "#1a1a1a" },
+  out:         { title: "SALIDA",   sub: "Toca para tomar foto y fichar", log: "SALIDA",           color: "#1a1a1a" },
+  break_start: { title: "DESCANSO", sub: "Inicia tu descanso",            log: "INICIO DE DESCANSO", color: "#b45309" },
+  break_end:   { title: "REGRESO",  sub: "Termina tu descanso",           log: "FIN DE DESCANSO",  color: "#1a1a1a" },
+};
+function nextActions(lastType: CheckinType | null): CheckinType[] {
+  switch (lastType) {
+    case null:         return ["in"];
+    case "in":          return ["break_start", "out"];
+    case "break_start": return ["break_end"];
+    case "break_end":   return ["break_start", "out"];
+    case "out":         return ["in"];
+    default:            return ["in"];
+  }
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -25,7 +48,7 @@ function isConnectivityError(e: any): boolean {
   return msg === "timeout_servidor" || e?.name === "TypeError" || /network/i.test(msg);
 }
 
-async function getLocationFast(): Promise<{ latitude: number; longitude: number }> {
+async function getLocationFast(): Promise<{ latitude: number; longitude: number; accuracy: number | null }> {
   // GPS puro (Accuracy.High) es lento o falla dentro de edificios/oficinas.
   // Balanced usa WiFi/red celular ademas de GPS: mucho mas rapido y confiable en interiores.
   try {
@@ -48,15 +71,31 @@ export default function CheckinScreen() {
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(true);
   const [fetchError, setFetchError] = useState(false);
+  const [offlineLastType, setOfflineLastType] = useState<CheckinType | null>(null);
   const [now, setNow] = useState(new Date());
   const [companyName, setCompanyName] = useState("D-CLOCK");
   const [companyLogo, setCompanyLogo] = useState<string | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
+  const [privacyNoticeText, setPrivacyNoticeText] = useState<string | null>(null);
+
+  // Aviso de privacidad de datos biometricos — requerido por ley (DOF 16/12/2026,
+  // Decima) antes de usar reconocimiento facial. No bloquea la checada (ya se
+  // registro); solo se muestra una vez, en cuanto el servidor avisa que falta aceptar.
+  async function showPrivacyNoticeIfPending() {
+    try {
+      const { text } = await fetchPrivacyNotice();
+      setPrivacyNoticeText(text);
+    } catch {}
+  }
+  async function handleAcceptPrivacyNotice() {
+    setPrivacyNoticeText(null);
+    if (session) { try { await acceptPrivacyNotice(session.id); } catch {} }
+  }
 
   async function syncPending() {
-    const { synced } = await flushQueue();
+    const { synced, dropped } = await flushQueue();
     setPendingCount(await getQueueCount());
-    if (synced > 0) await loadData();
+    if (synced > 0 || dropped > 0) await loadData();
   }
 
   useFocusEffect(
@@ -87,17 +126,24 @@ export default function CheckinScreen() {
       if (s) {
         const rows = await fetchTodayCheckins(s.id);
         setCheckins(rows);
+        if (rows.length > 0) await cacheLastCheckinToday(rows[rows.length - 1].type);
+        setOfflineLastType(null); // datos frescos del servidor mandan sobre lo guardado local
       }
     } catch {
+      // Sin conexion al abrir la app: NO bloqueamos el checador (eso es justo lo que
+      // impedia checar sin datos). Usamos el ultimo estado guardado en el celular para
+      // seguir ofreciendo los botones correctos, y avisamos con un aviso chico, no bloqueante.
       setFetchError(true);
+      setCheckins([]);
+      setOfflineLastType((await getCachedLastCheckinToday()) as CheckinType | null);
     }
     finally { setRefreshing(false); }
   }
 
-  const lastType = checkins.length > 0 ? checkins[checkins.length - 1].type : null;
-  const nextType: "in" | "out" = lastType === "in" ? "out" : "in";
+  const lastType: CheckinType | null = checkins.length > 0 ? checkins[checkins.length - 1].type : offlineLastType;
+  const actions = nextActions(lastType);
 
-  async function handleCheckin() {
+  async function handleCheckin(type: CheckinType) {
     if (!session) return;
 
     // ── Verificar permiso de cámara ──────────────────
@@ -136,12 +182,14 @@ export default function CheckinScreen() {
     setLoading(true);
     let lat: number | null = null;
     let lng: number | null = null;
+    let accuracy: number | null = null;
 
     // ── Obtener ubicación ────────────────────────────
     try {
       const coords = await getLocationFast();
       lat = coords.latitude;
       lng = coords.longitude;
+      accuracy = coords.accuracy ?? null;
     } catch {
       Alert.alert(
         "Error de ubicación",
@@ -154,22 +202,35 @@ export default function CheckinScreen() {
 
     // ── Registrar check-in ───────────────────────────
     const client_timestamp = new Date().toISOString();
+    // Un solo client_id por intento, reusado si hace falta reintentar (offline o
+    // timeout del lado del cliente): el servidor es idempotente por client_id, asi
+    // que un timeout que en realidad SI llego a registrarse del otro lado no se
+    // duplica cuando el usuario reintenta o cuando se encola para subir despues.
+    const client_id = makeClientId(session.id, type);
     try {
       const b64 = result.assets[0].base64;
       const photo = b64 ? `data:image/jpeg;base64,${b64}` : null;
 
       let res;
       try {
-        res = await registerCheckin(session.id, nextType, lat, lng, photo);
+        res = await registerCheckin(session.id, type, lat, lng, photo, client_id, undefined, accuracy);
       } catch (netErr: any) {
         if (!isConnectivityError(netErr)) throw netErr;
-        // Sin conexion: se guarda localmente con la hora de ahora y se sube solo despues
-        await enqueueCheckin({ employee_id: session.id, type: nextType, lat, lng, photo, client_timestamp });
+        // Sin conexion: se guarda localmente con la hora de ahora y se sube sola despues.
+        // Tambien actualizamos el estado local YA (sin esperar al servidor) para que el
+        // checador siga ofreciendo los botones correctos aunque sigan sin señal despues.
+        await enqueueCheckin({ employee_id: session.id, type, lat, lng, photo, client_timestamp, client_id });
+        await cacheLastCheckinToday(type);
+        setOfflineLastType(type);
+        setCheckins(prev => [...prev, {
+          id: -Date.now(), employee_id: session.id, type, timestamp: client_timestamp,
+          latitude: lat, longitude: lng, photo, geofence_name: null, face_verified: null,
+        }]);
         setPendingCount(await getQueueCount());
         const horaLocal = new Date(client_timestamp).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit", hour12: true });
         Alert.alert(
           "Guardado sin conexion",
-          `Tu ${nextType === "in" ? "entrada" : "salida"} de las ${horaLocal} se guardo en el celular y se subira sola en cuanto haya señal.`
+          `Tu ${ACTION_LABELS[type].log.toLowerCase()} de las ${horaLocal} se guardo en el celular y se subira sola en cuanto haya señal.`
         );
         return;
       }
@@ -178,19 +239,30 @@ export default function CheckinScreen() {
       const geoMsg = res.geofence_name
         ? `Ubicación: ${res.geofence_name}`
         : "Ubicación fuera de geocercas registradas";
-      Alert.alert(nextType === "in" ? "Entrada registrada" : "Salida registrada", geoMsg);
+      Alert.alert(`${ACTION_LABELS[type].log} registrada`, geoMsg);
+      if (res.privacy_notice_pending) await showPrivacyNoticeIfPending();
     } catch (e: any) {
       const code = e?.message;
       if (code === "timeout_servidor") {
         Alert.alert("Sin respuesta del servidor", "La conexion tardo demasiado. Verifica tu red e intenta de nuevo.");
       } else if (code === "location_required") {
         Alert.alert("Ubicación requerida", "Activa la ubicación en Configuración para poder registrar tu asistencia.");
+      } else if (code === "fuera_de_geocerca") {
+        Alert.alert("Fuera de tu zona de trabajo", "Tu horario requiere que estés dentro de la zona de trabajo para poder registrar tu asistencia.");
+      } else if (code === "limite_horas_alcanzado") {
+        Alert.alert("Jornada máxima alcanzada", "Ya alcanzaste el límite de horas permitidas por hoy. No se puede registrar otra entrada.");
       } else if (code === "no_face_detected") {
         Alert.alert("Rostro no detectado", "No se detectó ningún rostro en la foto.\n\nAsegúrate de que tu cara esté visible y bien iluminada frente a la cámara.");
       } else if (code === "face_mismatch") {
         Alert.alert("Verificación fallida", "No se pudo verificar tu identidad.\n\nMira directo a la cámara con buena iluminación e inténtalo de nuevo.");
       } else if (code === "photo_required") {
         Alert.alert("Foto requerida", "Se requiere foto para verificar tu identidad.");
+      } else if (code === "estado_desactualizado") {
+        // El servidor ya tiene una checada mas reciente que la pantalla no reflejaba
+        // (otro dispositivo, u otra checada que si llego). Refrescamos para mostrar
+        // los botones correctos en vez de dejar que el empleado reintente a ciegas.
+        await loadData();
+        Alert.alert("Actualizado", "Tu checada mas reciente ya estaba registrada. Revisa el boton y vuelve a intentar.");
       } else {
         Alert.alert("Error al registrar", code ?? "Error desconocido");
       }
@@ -210,7 +282,11 @@ export default function CheckinScreen() {
     return <View style={styles.center}><ActivityIndicator size="large" color="#1a1a1a" /></View>;
   }
 
-  const isIn = nextType === "in";
+  const statusMeta =
+    lastType === "break_start" ? { label: "EN DESCANSO", color: "#d97706" } :
+    (lastType === "in" || lastType === "break_end") ? { label: "DENTRO DEL TURNO", color: "#22c55e" } :
+    lastType === "out" ? { label: "TURNO CERRADO", color: "#555" } :
+    { label: "SIN REGISTRO", color: "#555" };
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -242,11 +318,16 @@ export default function CheckinScreen() {
 
       {/* Status */}
       <View style={styles.statusRow}>
-        <View style={[styles.statusDot, { backgroundColor: lastType === "in" ? "#22c55e" : "#555" }]} />
-        <Text style={styles.statusText}>
-          {lastType === "in" ? "DENTRO DEL TURNO" : lastType === "out" ? "TURNO CERRADO" : "SIN REGISTRO"}
-        </Text>
+        <View style={[styles.statusDot, { backgroundColor: statusMeta.color }]} />
+        <Text style={styles.statusText}>{statusMeta.label}</Text>
       </View>
+
+      {fetchError && (
+        <View style={styles.offlineBanner}>
+          <Text style={styles.offlineBannerText}>Sin conexión — puedes checar igual, se guarda en el celular</Text>
+          <TouchableOpacity onPress={loadData}><Text style={styles.offlineBannerRetry}>Reintentar</Text></TouchableOpacity>
+        </View>
+      )}
 
       {pendingCount > 0 && (
         <View style={styles.pendingBanner}>
@@ -257,29 +338,31 @@ export default function CheckinScreen() {
         </View>
       )}
 
-      {/* Action button */}
-      {fetchError ? (
-        <TouchableOpacity style={[styles.actionBtn, styles.actionBtnDisabled]} onPress={loadData} activeOpacity={0.88}>
-          <Text style={styles.actionLabel}>Sin conexion al servidor</Text>
-          <Text style={styles.actionSub}>Toca para reintentar</Text>
-        </TouchableOpacity>
-      ) : (
-        <TouchableOpacity
-          style={[styles.actionBtn, (loading || refreshing) && styles.actionBtnDisabled]}
-          onPress={handleCheckin}
-          activeOpacity={0.88}
-          disabled={loading || refreshing}
-        >
-          {loading || refreshing ? (
-            <ActivityIndicator color="#fff" size="large" />
-          ) : (
-            <>
-              <Text style={styles.actionLabel}>{isIn ? "REGISTRAR ENTRADA" : "REGISTRAR SALIDA"}</Text>
-              <Text style={styles.actionSub}>Toca para tomar foto y fichar</Text>
-            </>
-          )}
-        </TouchableOpacity>
-      )}
+      {/* Action button(s) — 1 si la accion es obvia, 2 si hay que elegir (ej. salida o descanso) */}
+      <View style={actions.length > 1 ? styles.actionRow : undefined}>
+        {actions.map(a => (
+          <TouchableOpacity
+            key={a}
+            style={[
+              actions.length > 1 ? styles.actionBtnHalf : styles.actionBtn,
+              { backgroundColor: ACTION_LABELS[a].color },
+              (loading || refreshing) && styles.actionBtnDisabled,
+            ]}
+            onPress={() => handleCheckin(a)}
+            activeOpacity={0.88}
+            disabled={loading || refreshing}
+          >
+            {loading || refreshing ? (
+              <ActivityIndicator color="#fff" size="large" />
+            ) : (
+              <>
+                <Text style={styles.actionLabel}>{ACTION_LABELS[a].title}</Text>
+                <Text style={styles.actionSub}>{ACTION_LABELS[a].sub}</Text>
+              </>
+            )}
+          </TouchableOpacity>
+        ))}
+      </View>
 
       {/* Today's log */}
       <View style={styles.logSection}>
@@ -290,20 +373,42 @@ export default function CheckinScreen() {
           [...checkins].reverse().map((c) => (
             <View key={c.id} style={styles.logRow}>
               <View style={styles.logLeft}>
-                <View style={[styles.logDot, c.type === "in" ? styles.dotIn : styles.dotOut]} />
-                <Text style={styles.logType}>{c.type === "in" ? "ENTRADA" : "SALIDA"}</Text>
+                <View style={[styles.logDot, { backgroundColor: c.type === "out" ? "#8a8a8a" : c.type === "break_start" ? "#d97706" : "#22c55e" }]} />
+                <Text style={styles.logType}>{ACTION_LABELS[c.type]?.log ?? c.type}</Text>
               </View>
               <Text style={styles.logTime}>{fmtTime(c.timestamp)}</Text>
             </View>
           ))
         )}
       </View>
+
+      <Modal visible={!!privacyNoticeText} transparent animationType="fade" onRequestClose={() => {}}>
+        <View style={styles.privacyOverlay}>
+          <View style={styles.privacyBox}>
+            <Text style={styles.privacyTitle}>Aviso de privacidad</Text>
+            <ScrollView style={styles.privacyScroll}>
+              <Text style={styles.privacyText}>{privacyNoticeText}</Text>
+            </ScrollView>
+            <TouchableOpacity style={styles.privacyBtn} onPress={handleAcceptPrivacyNotice}>
+              <Text style={styles.privacyBtnText}>Entendido, acepto</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#F5F1EB" },
+
+  privacyOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.6)", justifyContent: "center", alignItems: "center", padding: 24 },
+  privacyBox: { backgroundColor: "#fff", borderRadius: 16, padding: 20, width: "100%", maxWidth: 420, maxHeight: "80%" },
+  privacyTitle: { fontSize: 16, fontWeight: "800", color: "#1a1a1a", marginBottom: 10 },
+  privacyScroll: { maxHeight: 280, marginBottom: 16 },
+  privacyText: { fontSize: 13, lineHeight: 19, color: "#444" },
+  privacyBtn: { backgroundColor: "#2563EB", borderRadius: 10, paddingVertical: 14, alignItems: "center" },
+  privacyBtnText: { color: "#fff", fontSize: 14, fontWeight: "800" },
   content: { paddingHorizontal: 24, paddingTop: 56, paddingBottom: 32 },
   center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#F5F1EB" },
 
@@ -325,18 +430,32 @@ const styles = StyleSheet.create({
   statusDot: { width: 7, height: 7, borderRadius: 4, marginRight: 8 },
   statusText: { fontSize: 11, fontWeight: "700", color: "#555", letterSpacing: 1.5 },
 
+  offlineBanner: {
+    flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8,
+    backgroundColor: "#fef2f2", borderRadius: 10, padding: 12, marginTop: -16, marginBottom: 16,
+  },
+  offlineBannerText: { flex: 1, fontSize: 12, color: "#991b1b", fontWeight: "600", lineHeight: 16 },
+  offlineBannerRetry: { fontSize: 12, color: "#991b1b", fontWeight: "900", textDecorationLine: "underline" },
+
   pendingBanner: {
     flexDirection: "row", alignItems: "center", gap: 8,
     backgroundColor: "#fdf3dd", borderRadius: 10, padding: 12, marginTop: -16, marginBottom: 24,
   },
   pendingText: { flex: 1, fontSize: 12, color: "#92640a", fontWeight: "600", lineHeight: 16 },
 
+  actionRow: { flexDirection: "row", gap: 12, marginBottom: 40 },
   actionBtn: {
     backgroundColor: "#1a1a1a",
     borderRadius: 12,
     paddingVertical: 36,
     alignItems: "center",
     marginBottom: 40,
+  },
+  actionBtnHalf: {
+    flex: 1,
+    borderRadius: 12,
+    paddingVertical: 28,
+    alignItems: "center",
   },
   actionBtnDisabled: { opacity: 0.5 },
   actionLabel: { fontSize: 16, fontWeight: "900", color: "#fff", letterSpacing: 2 },
@@ -351,8 +470,6 @@ const styles = StyleSheet.create({
   },
   logLeft: { flexDirection: "row", alignItems: "center", gap: 10 },
   logDot: { width: 8, height: 8, borderRadius: 4 },
-  dotIn: { backgroundColor: "#22c55e" },
-  dotOut: { backgroundColor: "#ef4444" },
   logType: { fontSize: 12, fontWeight: "700", color: "#1a1a1a", letterSpacing: 1 },
   logTime: { fontSize: 14, color: "#555", fontVariant: ["tabular-nums"] },
 });

@@ -1,12 +1,13 @@
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  ActivityIndicator, Alert, Modal,
+  ActivityIndicator, Alert, Modal, Image,
 } from "react-native";
 import { useState, useCallback } from "react";
 import { useFocusEffect } from "expo-router";
+import * as ImagePicker from "expo-image-picker";
 import { getSession } from "@/lib/storage";
 import {
-  fetchVacation, submitVacationRequest,
+  fetchVacation, submitVacationRequest, submitIncapacidadRequest,
   VacationBalance, VacationRequest,
 } from "@/lib/api";
 
@@ -77,6 +78,7 @@ export default function VacacionesScreen() {
   const [empId, setEmpId] = useState<number | null>(null);
 
   const [modalVisible, setModalVisible] = useState(false);
+  const [requestMode, setRequestMode] = useState<"vacation" | "incapacidad">("vacation");
   const [startDate, setStartDate] = useState(todayIso());
   const [endDate, setEndDate] = useState(todayIso());
   const [submitting, setSubmitting] = useState(false);
@@ -84,6 +86,9 @@ export default function VacacionesScreen() {
   const [calYear, setCalYear] = useState(new Date().getFullYear());
   const [calMonth, setCalMonth] = useState(new Date().getMonth());
   const [selPhase, setSelPhase] = useState<SelPhase>("idle");
+
+  const [attachment, setAttachment] = useState<string | null>(null);
+  const [attachmentName, setAttachmentName] = useState<string | null>(null);
 
   useFocusEffect(
     useCallback(() => { load(); }, [])
@@ -102,14 +107,45 @@ export default function VacacionesScreen() {
     finally { setLoading(false); }
   }
 
-  function openModal() {
+  function openModal(mode: "vacation" | "incapacidad" = "vacation") {
     const now = new Date();
+    setRequestMode(mode);
     setCalYear(now.getFullYear());
     setCalMonth(now.getMonth());
     setStartDate(todayIso());
     setEndDate(todayIso());
     setSelPhase("idle");
+    setAttachment(null);
+    setAttachmentName(null);
     setModalVisible(true);
+  }
+
+  async function pickAttachment() {
+    Alert.alert("Comprobante de incapacidad", "¿Cómo quieres agregarlo?", [
+      { text: "Cancelar", style: "cancel" },
+      {
+        text: "Tomar foto", onPress: async () => {
+          const perm = await ImagePicker.requestCameraPermissionsAsync();
+          if (!perm.granted) return;
+          const r = await ImagePicker.launchCameraAsync({ quality: 0.6, base64: true, exif: false });
+          if (!r.canceled && r.assets?.[0]?.base64) {
+            setAttachment(`data:image/jpeg;base64,${r.assets[0].base64}`);
+            setAttachmentName("comprobante.jpg");
+          }
+        }
+      },
+      {
+        text: "Elegir de galería", onPress: async () => {
+          const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+          if (!perm.granted) return;
+          const r = await ImagePicker.launchImageLibraryAsync({ quality: 0.6, base64: true });
+          if (!r.canceled && r.assets?.[0]?.base64) {
+            setAttachment(`data:image/jpeg;base64,${r.assets[0].base64}`);
+            setAttachmentName("comprobante.jpg");
+          }
+        }
+      },
+    ]);
   }
 
   function prevMonth() {
@@ -140,12 +176,44 @@ export default function VacacionesScreen() {
 
   const weekdays = selPhase === "complete" ? countWeekdays(startDate, endDate) : 0;
   const available = balance?.days_available ?? 0;
-  const canSubmit = selPhase === "complete" && weekdays > 0 && weekdays <= available;
+  const isIncapacidad = requestMode === "incapacidad";
+  const canSubmit = isIncapacidad
+    ? selPhase === "complete" && weekdays > 0 && !!attachment
+    : selPhase === "complete" && weekdays > 0 && weekdays <= available;
 
   async function handleSubmit() {
     if (!empId) return;
     if (weekdays <= 0) {
       Alert.alert("Sin días hábiles", "El rango seleccionado no incluye días hábiles.");
+      return;
+    }
+    if (isIncapacidad) {
+      if (!attachment) {
+        Alert.alert("Falta comprobante", "Adjunta una foto del comprobante de incapacidad.");
+        return;
+      }
+      Alert.alert(
+        "Confirmar solicitud",
+        `${weekdays} día${weekdays !== 1 ? "s" : ""} de incapacidad\n${fmtDate(startDate)} — ${fmtDate(endDate)}`,
+        [
+          { text: "Cancelar", style: "cancel" },
+          {
+            text: "Enviar", onPress: async () => {
+              setSubmitting(true);
+              try {
+                await submitIncapacidadRequest(empId, startDate, endDate, weekdays, attachment, attachmentName ?? undefined);
+                setModalVisible(false);
+                await load();
+                Alert.alert("Solicitud enviada", "Espera la revisión de tu administrador.");
+              } catch (e: any) {
+                Alert.alert("Error", e?.message ?? "No se pudo enviar la solicitud");
+              } finally {
+                setSubmitting(false);
+              }
+            }
+          }
+        ]
+      );
       return;
     }
     if (weekdays > available) {
@@ -219,10 +287,10 @@ export default function VacacionesScreen() {
         </Text>
       </View>
 
-      {/* Request button */}
+      {/* Request buttons */}
       <TouchableOpacity
         style={[styles.requestBtn, available <= 0 && styles.requestBtnDisabled]}
-        onPress={openModal}
+        onPress={() => openModal("vacation")}
         disabled={available <= 0}
       >
         <Text style={styles.requestBtnText}>SOLICITAR VACACIONES</Text>
@@ -232,6 +300,14 @@ export default function VacacionesScreen() {
         }
       </TouchableOpacity>
 
+      <TouchableOpacity
+        style={[styles.requestBtn, { backgroundColor: "#c2410c", marginTop: -16 }]}
+        onPress={() => openModal("incapacidad")}
+      >
+        <Text style={styles.requestBtnText}>SOLICITAR INCAPACIDAD</Text>
+        <Text style={styles.requestBtnSub}>Sube tu comprobante · no afecta tu saldo de vacaciones</Text>
+      </TouchableOpacity>
+
       {/* History */}
       <Text style={styles.sectionTitle}>MIS SOLICITUDES</Text>
       {requests.length === 0 ? (
@@ -239,7 +315,10 @@ export default function VacacionesScreen() {
       ) : requests.map((r) => (
         <View key={r.id} style={styles.requestRow}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.requestDates}>{fmtDate(r.start_date)} — {fmtDate(r.end_date)}</Text>
+            <Text style={styles.requestDates}>
+              {r.type === "incapacidad" ? "Incapacidad · " : r.type === "permiso" ? "Permiso · " : ""}
+              {fmtDate(r.start_date)} — {fmtDate(r.end_date)}
+            </Text>
             <Text style={styles.requestDays}>{r.days_count} día{r.days_count !== 1 ? "s" : ""} hábiles</Text>
             {r.review_notes ? <Text style={styles.requestNote}>{r.review_notes}</Text> : null}
           </View>
@@ -257,7 +336,7 @@ export default function VacacionesScreen() {
 
           {/* Header */}
           <View style={cal.header}>
-            <Text style={cal.headerTitle}>Solicitar vacaciones</Text>
+            <Text style={cal.headerTitle}>{isIncapacidad ? "Solicitar incapacidad" : "Solicitar vacaciones"}</Text>
             <TouchableOpacity onPress={() => setModalVisible(false)} style={cal.closeBtn}>
               <Text style={cal.closeTxt}>✕</Text>
             </TouchableOpacity>
@@ -370,14 +449,30 @@ export default function VacacionesScreen() {
                   <Text style={cal.summaryNum}>{weekdays}</Text>
                   <View style={{ flex: 1 }}>
                     <Text style={cal.summaryLabel}>días hábiles solicitados</Text>
-                    <Text style={[cal.summaryBal, { color: weekdays <= available ? "#16a34a" : "#dc2626" }]}>
-                      {weekdays <= available
-                        ? `Quedarán ${available - weekdays} días disponibles`
-                        : `Saldo insuficiente — tienes ${available}`
-                      }
-                    </Text>
+                    {isIncapacidad ? (
+                      <Text style={[cal.summaryBal, { color: "#888" }]}>No afecta tu saldo de vacaciones</Text>
+                    ) : (
+                      <Text style={[cal.summaryBal, { color: weekdays <= available ? "#16a34a" : "#dc2626" }]}>
+                        {weekdays <= available
+                          ? `Quedarán ${available - weekdays} días disponibles`
+                          : `Saldo insuficiente — tienes ${available}`
+                        }
+                      </Text>
+                    )}
                   </View>
                 </View>
+                {isIncapacidad && (
+                  <TouchableOpacity style={cal.attachBtn} onPress={pickAttachment}>
+                    {attachment ? (
+                      <>
+                        <Image source={{ uri: attachment }} style={cal.attachThumb} />
+                        <Text style={cal.attachTxt}>Comprobante listo · toca para cambiarlo</Text>
+                      </>
+                    ) : (
+                      <Text style={cal.attachTxt}>+ Adjuntar comprobante (requerido)</Text>
+                    )}
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity
                   style={[cal.submitBtn, (!canSubmit || submitting) && cal.submitBtnOff]}
                   onPress={handleSubmit}
@@ -498,6 +593,10 @@ const cal = StyleSheet.create({
   summaryNum: { fontSize: 52, fontWeight: "900", color: "#1a1a1a", letterSpacing: -2, lineHeight: 56 },
   summaryLabel: { fontSize: 14, fontWeight: "700", color: "#1a1a1a" },
   summaryBal: { fontSize: 12, fontWeight: "600", marginTop: 3 },
+
+  attachBtn: { flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: "#fff7ed", borderWidth: 1, borderColor: "#fed7aa", borderRadius: 12, paddingVertical: 12, paddingHorizontal: 14, marginBottom: 14 },
+  attachThumb: { width: 36, height: 36, borderRadius: 8 },
+  attachTxt: { fontSize: 13, fontWeight: "700", color: "#c2410c", flexShrink: 1 },
 
   submitBtn: { backgroundColor: "#1a1a1a", borderRadius: 12, paddingVertical: 16, alignItems: "center", marginBottom: 10 },
   submitBtnOff: { opacity: 0.35 },

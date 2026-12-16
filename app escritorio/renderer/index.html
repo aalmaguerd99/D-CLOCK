@@ -439,11 +439,27 @@
         <div class="lic-divider"></div>
         <div class="lic-row" style="align-items:center">
           <div>
-            <div class="lic-key">Contraseña</div>
+            <div class="lic-key">Contraseña admin</div>
             <div class="lic-val" style="font-family:'Courier New',monospace;font-size:.85rem;letter-spacing:.08em" id="admin-pass-val">••••••••••••</div>
           </div>
-          <button class="btn btn-ghost btn-sm" onclick="togglePass()" id="pass-toggle-btn" title="Mostrar">
+          <button class="btn btn-ghost btn-sm" onclick="togglePass('admin')" id="pass-toggle-btn" title="Mostrar">
             <svg id="pass-eye-icon" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+          <button class="btn btn-ghost btn-sm" onclick="regenPass('admin')" id="admin-regen-btn" title="Generar nueva contraseña">
+            <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-.06-4.43"/></svg>
+          </button>
+        </div>
+        <div class="lic-divider"></div>
+        <div class="lic-row" style="align-items:center">
+          <div>
+            <div class="lic-key">Contraseña nómina</div>
+            <div class="lic-val" style="font-family:'Courier New',monospace;font-size:.85rem;letter-spacing:.08em" id="nomina-pass-val">••••••••••••</div>
+          </div>
+          <button class="btn btn-ghost btn-sm" onclick="togglePass('nomina')" id="nomina-toggle-btn" title="Mostrar">
+            <svg id="nomina-eye-icon" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+          <button class="btn btn-ghost btn-sm" onclick="regenPass('nomina')" id="nomina-regen-btn" title="Generar nueva contraseña">
+            <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-.06-4.43"/></svg>
           </button>
         </div>
         <div class="lic-divider"></div>
@@ -455,28 +471,36 @@
 
       <!-- Stats card -->
       <div class="card glass">
-        <div class="card-title">Actividad</div>
+        <div class="card-title">Actividad hoy</div>
         <div class="stats-mini">
           <div class="stat-mini">
-            <div class="val" id="stat-employees">0</div>
+            <div class="val" id="stat-employees">—</div>
             <div class="lbl">Empleados</div>
           </div>
           <div class="stat-mini">
-            <div class="val" id="stat-today">0</div>
+            <div class="val" id="stat-today">—</div>
             <div class="lbl">Registros hoy</div>
           </div>
-          <div class="stat-mini">
-            <div class="val" id="stat-connected">0</div>
-            <div class="lbl">Conectados</div>
-          </div>
-          <div class="stat-mini">
-            <div class="val" id="stat-devices">0</div>
-            <div class="lbl">Dispositivos</div>
+          <div class="stat-mini" style="grid-column:1/-1">
+            <div class="val" id="stat-devices" style="font-size:1.1rem">—</div>
+            <div class="lbl">Dispositivos móviles registrados</div>
           </div>
         </div>
-        <div class="phase4-notice">
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="#2563EB" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="5.5"/><path d="M7 5v2.5"/><circle cx="7" cy="10" r=".5" fill="#2563EB" stroke="none"/></svg>
-          Estadísticas disponibles en la próxima actualización
+      </div>
+
+      <!-- Update card -->
+      <div class="card glass" style="grid-column:1/-1">
+        <div class="card-title">Actualizaciones</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap">
+          <div>
+            <div class="lic-key">Versión instalada</div>
+            <div class="lic-val" style="font-family:'Courier New',monospace;font-size:.9rem" id="upd-version">—</div>
+          </div>
+          <button class="btn btn-ghost btn-sm" id="upd-btn" onclick="doCheckUpdate()">Buscar actualización</button>
+        </div>
+        <div id="upd-status" style="margin-top:.65rem;font-size:.8125rem;color:var(--ink3);min-height:16px"></div>
+        <div id="upd-bar-wrap" style="display:none;margin-top:.5rem;height:4px;background:var(--bs);border-radius:2px">
+          <div id="upd-bar" style="height:4px;background:var(--blue);border-radius:2px;width:0%;transition:width .4s"></div>
         </div>
       </div>
 
@@ -568,18 +592,65 @@
 
     // Server info
     await refreshServerInfo();
+
+    // Stats (refresh every 30s)
+    refreshStats();
+    setInterval(refreshStats, 30000);
+  }
+
+  async function refreshStats() {
+    try {
+      const s = await window.dclock.getStats();
+      document.getElementById("stat-employees").textContent = s.employees ?? "—";
+      document.getElementById("stat-today").textContent     = s.todayRecords ?? "—";
+      document.getElementById("stat-devices").textContent   = s.devices ?? "—";
+    } catch {}
   }
 
   /* ── Panel web ── */
-  let adminPassPlain = "";
-  let passVisible = false;
+  let adminPassPlain  = "";
+  let nominaPassPlain = "";
+  const passVisible = { admin: false, nomina: false };
 
-  function togglePass() {
-    passVisible = !passVisible;
-    document.getElementById("admin-pass-val").textContent = passVisible ? adminPassPlain : "••••••••••••";
-    document.getElementById("pass-eye-icon").innerHTML = passVisible
-      ? `<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/>`
-      : `<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>`;
+  const EYE_OPEN  = `<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>`;
+  const EYE_CLOSE = `<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/>`;
+
+  function togglePass(which) {
+    passVisible[which] = !passVisible[which];
+    const v = passVisible[which];
+    if (which === 'admin') {
+      document.getElementById("admin-pass-val").textContent = v ? adminPassPlain  : "••••••••••••";
+      document.getElementById("pass-eye-icon").innerHTML    = v ? EYE_CLOSE : EYE_OPEN;
+    } else {
+      document.getElementById("nomina-pass-val").textContent = v ? nominaPassPlain : "••••••••••••";
+      document.getElementById("nomina-eye-icon").innerHTML   = v ? EYE_CLOSE : EYE_OPEN;
+    }
+  }
+
+  async function regenPass(which) {
+    const label = which === 'admin' ? 'admin del panel' : 'de nómina';
+    const warn  = which === 'admin'
+      ? "¿Generar una nueva contraseña de admin?\n\nLa anterior dejará de funcionar y se cerrará la sesión de quien esté conectado al panel web."
+      : "¿Generar una nueva contraseña de nómina?\n\nLa anterior dejará de funcionar de inmediato.";
+    if (!confirm(warn)) return;
+    const btn = document.getElementById(which + "-regen-btn");
+    if (btn) btn.disabled = true;
+    try {
+      const r = which === 'admin' ? await window.dclock.resetAdminPassword() : await window.dclock.resetNominaPassword();
+      if (r?.error) { alert("Error: " + r.error); return; }
+      passVisible[which] = true;
+      if (which === 'admin') {
+        adminPassPlain = r.password;
+        document.getElementById("admin-pass-val").textContent = adminPassPlain;
+        document.getElementById("pass-eye-icon").innerHTML = EYE_CLOSE;
+      } else {
+        nominaPassPlain = r.password;
+        document.getElementById("nomina-pass-val").textContent = nominaPassPlain;
+        document.getElementById("nomina-eye-icon").innerHTML = EYE_CLOSE;
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   function openPanel() {
@@ -588,13 +659,90 @@
     window.open(`http://${ip}:${port}`);
   }
 
+  /* ── Update check ── */
+  function setUpdateState(s) {
+    const statusEl = document.getElementById("upd-status");
+    const barWrap  = document.getElementById("upd-bar-wrap");
+    const bar      = document.getElementById("upd-bar");
+    const btn      = document.getElementById("upd-btn");
+    if (!statusEl) return;
+    if (s.status === "checking") {
+      statusEl.style.color = "var(--ink3)";
+      statusEl.textContent = "Verificando...";
+      btn.disabled = true;
+    } else if (s.status === "downloading") {
+      barWrap.style.display = "block";
+      bar.style.width = (s.progress || 0) + "%";
+      statusEl.style.color = "var(--blue)";
+      statusEl.textContent = `⬇️ Descargando v${s.version}... ${s.progress || 0}%`;
+      btn.disabled = true;
+    } else if (s.status === "installing") {
+      barWrap.style.display = "none";
+      statusEl.style.color = "#16a34a";
+      statusEl.textContent = `✅ Instalando v${s.version}... el servidor se reiniciará.`;
+      btn.disabled = true;
+    } else if (s.status === "up-to-date") {
+      barWrap.style.display = "none";
+      statusEl.style.color = "#16a34a";
+      statusEl.textContent = "✓ Tienes la versión más reciente.";
+      btn.disabled = false;
+    } else if (s.status === "error") {
+      barWrap.style.display = "none";
+      statusEl.style.color = "var(--red)";
+      statusEl.textContent = "Error: " + (s.error || "desconocido");
+      btn.disabled = false;
+    } else if (s.status === "available") {
+      barWrap.style.display = "none";
+      statusEl.style.color = "var(--amber)";
+      statusEl.innerHTML = `Nueva versión disponible: <strong>v${s.version}</strong> — <a href="#" onclick="doInstallUpdate();return false" style="color:var(--blue);font-weight:700">Instalar ahora</a>`;
+      btn.disabled = false;
+    }
+  }
+
+  async function doCheckUpdate() {
+    setUpdateState({ status: "checking" });
+    try {
+      const r = await window.dclock.checkForUpdate();
+      if (r?.dev) { setUpdateState({ status: "up-to-date" }); return; }
+      if (r?.error) { setUpdateState({ status: "error", error: r.error }); return; }
+      if (r?.version) setUpdateState({ status: "available", version: r.version });
+      else setUpdateState({ status: "up-to-date" });
+    } catch (e) {
+      setUpdateState({ status: "error", error: e.message });
+    }
+  }
+
+  async function doInstallUpdate() {
+    setUpdateState({ status: "checking" });
+    try {
+      const r = await window.dclock.triggerUpdate();
+      if (r?.error) setUpdateState({ status: "error", error: r.error });
+      // Download progress/install comes via onUpdateState events
+    } catch (e) {
+      setUpdateState({ status: "error", error: e.message });
+    }
+  }
+
+  window.dclock.onUpdateState((s) => setUpdateState(s));
+
   /* ── Refresh server info (LAN + internet) ── */
   async function refreshServerInfo() {
     const info = await window.dclock.getServerInfo();
     const port = info.port;
+    const httpsPort = info.httpsPort;
     if (info.adminPassword) {
       adminPassPlain = info.adminPassword;
-      document.getElementById("admin-pass-val").textContent = passVisible ? adminPassPlain : "••••••••••••";
+      document.getElementById("admin-pass-val").textContent = passVisible.admin ? adminPassPlain : "••••••••••••";
+    }
+    if (info.nominaPassword) {
+      nominaPassPlain = info.nominaPassword;
+      document.getElementById("nomina-pass-val").textContent = passVisible.nomina ? nominaPassPlain : "••••••••••••";
+    }
+    if (info.version) {
+      const v = "v" + info.version;
+      document.getElementById("dash-version").textContent = v;
+      const updV = document.getElementById("upd-version");
+      if (updV) updV.textContent = v;
     }
     document.getElementById("dash-port").textContent = port;
 
@@ -608,6 +756,7 @@
           <div>
             <div class="ip-addr">${ip}</div>
             <div class="ip-port">:${port}</div>
+            ${httpsPort ? `<div class="ip-port" style="color:var(--blue)">checador con cámara: https://${ip}:${httpsPort}</div>` : ""}
           </div>
           <button class="copy-ip" onclick="copyIP('${ip}:${port}')" title="Copiar">
             <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="4" y="4" width="7.5" height="7.5" rx="1.5"/><path d="M1.5 9V1.5H9"/></svg>

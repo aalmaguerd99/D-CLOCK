@@ -6,7 +6,7 @@ import { useState, useCallback, useRef } from "react";
 import { useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { getSession } from "@/lib/storage";
-import { fetchTodayCheckins, Checkin } from "@/lib/api";
+import { fetchTodayCheckins, fetchInfo, Checkin } from "@/lib/api";
 
 const DAYS_ES   = ["Domingo","Lunes","Martes","Miércoles","Jueves","Viernes","Sábado"];
 const MONTHS_ES = ["enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"];
@@ -106,13 +106,22 @@ export default function HistoryScreen() {
   const [currentDate, setCurrentDate] = useState<string>(dateKey(new Date()));
   const [empPhoto,    setEmpPhoto]    = useState<string | null>(null);
   const [empId,       setEmpId]       = useState<number | null>(null);
+  const [historyLimitDays, setHistoryLimitDays] = useState<number | null>(null);
   const scrollRef = useRef<ScrollView>(null);
 
   useFocusEffect(useCallback(() => {
     const today = dateKey(new Date());
     setCurrentDate(today);
     loadForDate(today, true);
+    fetchInfo().then(info => setHistoryLimitDays(info.history_limit_days ?? null)).catch(() => null);
   }, []));
+
+  function oldestAllowedDate(): string | null {
+    if (historyLimitDays == null) return null;
+    const d = new Date();
+    d.setDate(d.getDate() - historyLimitDays);
+    return dateKey(d);
+  }
 
   async function loadForDate(date: string, init = false) {
     if (init) { setLoading(true); } else { setRefreshing(true); }
@@ -137,6 +146,8 @@ export default function HistoryScreen() {
     d.setDate(d.getDate() + delta);
     const next = dateKey(d);
     if (delta > 0 && next > dateKey(new Date())) return;
+    const oldest = oldestAllowedDate();
+    if (delta < 0 && oldest != null && next < oldest) return;
     scrollRef.current?.scrollTo({ y: 0, animated: false });
     loadForDate(next);
   }
@@ -148,6 +159,8 @@ export default function HistoryScreen() {
   const entrada = checkins.find(c => c.type === "in")  ?? null;
   const salida  = checkins.find(c => c.type === "out") ?? null;
   const isToday = isTodayDate(currentDate);
+  const oldest = oldestAllowedDate();
+  const atOldest = oldest != null && currentDate <= oldest;
 
   return (
     <ScrollView
@@ -164,8 +177,12 @@ export default function HistoryScreen() {
     >
       {/* ── Navegador de fechas ── */}
       <View style={ss.nav}>
-        <TouchableOpacity style={ss.navBtn} onPress={() => changeDay(-1)}>
-          <Ionicons name="chevron-back" size={20} color="#1a1a1a" />
+        <TouchableOpacity
+          style={[ss.navBtn, atOldest && ss.navBtnOff]}
+          onPress={() => changeDay(-1)}
+          disabled={atOldest}
+        >
+          <Ionicons name="chevron-back" size={20} color={atOldest ? "#ccc" : "#1a1a1a"} />
         </TouchableOpacity>
 
         <View style={ss.navCenter}>
