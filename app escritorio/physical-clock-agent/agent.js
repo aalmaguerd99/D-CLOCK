@@ -50,9 +50,15 @@ function baseSubquery(query) {
   return query.trim().replace(/;\s*$/, "");
 }
 
+// Acepta el nombre de columna con o sin corchetes (ej. "[fecha_checada]",
+// copiado del query) y lo deja entre corchetes una sola vez.
+function quoteCol(name) {
+  return String(name).trim().replace(/^\[|\]$/g, "");
+}
+
 async function seedInitialCursor(pool, cfg) {
   if (cfg.start_from) return cfg.start_from;
-  const q = `SELECT MAX(d99src.[${cfg.cursor_column}]) AS mx FROM (${baseSubquery(cfg.query)}) d99src`;
+  const q = `SELECT MAX(d99src.[${quoteCol(cfg.cursor_column)}]) AS mx FROM (${baseSubquery(cfg.query)}) d99src`;
   const r = await pool.request().query(q);
   const mx = r.recordset[0]?.mx;
   if (mx == null) return cfg.cursor_type === "int" ? "0" : new Date().toISOString();
@@ -149,8 +155,8 @@ async function runOnce(cfg) {
 
     const q = `
       SELECT TOP (${BATCH_SIZE}) * FROM (${baseSubquery(remote.query)}) d99src
-      WHERE d99src.[${remote.cursor_column}] > @lastCursor
-      ORDER BY d99src.[${remote.cursor_column}] ASC
+      WHERE d99src.[${quoteCol(remote.cursor_column)}] > @lastCursor
+      ORDER BY d99src.[${quoteCol(remote.cursor_column)}] ASC
     `;
     const result = await request.query(q);
     const rows = result.recordset;

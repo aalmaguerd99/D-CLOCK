@@ -66,11 +66,18 @@ function baseSubquery(src) {
   return src.query.trim().replace(/;\s*$/, "");
 }
 
+// Acepta el nombre de columna con o sin corchetes (el usuario a veces los
+// copia del query, ej. "[fecha_checada]") y siempre lo deja entre corchetes
+// una sola vez — si no, "[" + "[fecha_checada]" + "]" truena el SQL.
+function quoteCol(name) {
+  return String(name).trim().replace(/^\[|\]$/g, "");
+}
+
 async function testConnection(src) {
   await closePool(src.id || "__test__");
   const pool = await new sql.ConnectionPool(poolConfig({ ...src, id: "__test__" })).connect();
   try {
-    const q = `SELECT TOP 5 * FROM (${baseSubquery(src)}) d99src ORDER BY d99src.[${src.cursor_column}] DESC`;
+    const q = `SELECT TOP 5 * FROM (${baseSubquery(src)}) d99src ORDER BY d99src.[${quoteCol(src.cursor_column)}] DESC`;
     const result = await pool.request().query(q);
     return { ok: true, columns: result.recordset.length ? Object.keys(result.recordset[0]) : [], sample: result.recordset };
   } finally {
@@ -90,7 +97,7 @@ async function seedInitialCursor(pool, src) {
   if (src.start_from) return src.start_from;
   // Sin backlog configurado: arranca desde el maximo actual para solo traer checadas
   // nuevas de aqui en adelante, no todo el historico del checador.
-  const q = `SELECT MAX(d99src.[${src.cursor_column}]) AS mx FROM (${baseSubquery(src)}) d99src`;
+  const q = `SELECT MAX(d99src.[${quoteCol(src.cursor_column)}]) AS mx FROM (${baseSubquery(src)}) d99src`;
   const r = await pool.request().query(q);
   const mx = r.recordset[0]?.mx;
   if (mx == null) return src.cursor_type === "int" ? "0" : fmtLocal(new Date());
@@ -99,7 +106,7 @@ async function seedInitialCursor(pool, src) {
 
 function resolveType(db, employeeId, src, row, ts) {
   if (src.type_column) {
-    const raw = String(row[src.type_column] ?? "").trim().toUpperCase();
+    const raw = String(row[quoteCol(src.type_column)] ?? "").trim().toUpperCase();
     if (src.type_value_salida && raw === String(src.type_value_salida).trim().toUpperCase()) return "salida";
     if (src.type_value_entrada && raw === String(src.type_value_entrada).trim().toUpperCase()) return "entrada";
     return null; // valor no reconocido -> se omite el registro en vez de adivinar direccion
@@ -126,7 +133,7 @@ function applyRows(db, src, rows) {
 
   const applyAll = db.transaction((rows) => {
     for (const row of rows) {
-      const cursorVal = row[src.cursor_column];
+      const cursorVal = row[quoteCol(src.cursor_column)];
       // cursorRepr pagina el query (siguiente corrida pide "> cursorRepr") — debe ser
       // SOLO el valor de la columna cursor. external_ref en cambio dedupe-a el renglon
       // ya importado: si el cursor es una fecha/folio compartido entre varios empleados
@@ -134,18 +141,18 @@ function applyRows(db, src, rows) {
       // distintos empleados al mismo tiempo y una se perderia por el indice unico.
       const cursorRepr = cursorVal instanceof Date ? fmtLocal(cursorVal) : String(cursorVal);
 
-      const empCode = row[src.employee_column];
+      const empCode = row[quoteCol(src.employee_column)];
       if (empCode === null || empCode === undefined || String(empCode).trim() === "") { unmatched++; continue; }
       const emp = db.prepare("SELECT id FROM employees WHERE UPPER(TRIM(employee_number))=UPPER(TRIM(?))").get(String(empCode));
       if (!emp) { unmatched++; continue; }
 
-      const rawTs = row[src.timestamp_column];
+      const rawTs = row[quoteCol(src.timestamp_column)];
       const ts = fmtLocal(rawTs instanceof Date ? rawTs : new Date(rawTs));
 
       const dbType = resolveType(db, emp.id, src, row, ts);
       if (!dbType) { skippedAmbiguous++; continue; }
 
-      const deviceVal = src.device_column ? row[src.device_column] : null;
+      const deviceVal = src.device_column ? row[quoteCol(src.device_column)] : null;
       const deviceTag = `idemia:${src.name}${deviceVal ? ":" + deviceVal : ""}`;
       const extRef = `${String(empCode).trim()}|${cursorRepr}${deviceVal ? "|" + deviceVal : ""}`;
 
@@ -189,8 +196,8 @@ async function runSync(getDb, sourceId) {
     cursorParam(request, src, lastCursor);
     const q = `
       SELECT TOP (${BATCH_SIZE}) * FROM (${baseSubquery(src)}) d99src
-      WHERE d99src.[${src.cursor_column}] > @lastCursor
-      ORDER BY d99src.[${src.cursor_column}] ASC
+      WHERE d99src.[${quoteCol(src.cursor_column)}] > @lastCursor
+      ORDER BY d99src.[${quoteCol(src.cursor_column)}] ASC
     `;
     const result = await request.query(q);
     const rows = result.recordset;
