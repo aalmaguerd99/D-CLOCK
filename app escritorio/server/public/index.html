@@ -8389,7 +8389,6 @@ function openPhysicalSourceModal(id){
   if(s?.mode==='push'&&s?.agent_token){
     tokRow.style.display='block';
     document.getElementById('psm-agent-token').value=s.agent_token;
-    document.getElementById('psm-agent-srcid').textContent=s.id;
   }else{
     tokRow.style.display='none';
     document.getElementById('psm-agent-token').value='';
@@ -8498,7 +8497,6 @@ async function submitPhysicalSource(){
       document.getElementById('psm-id').value=src.id;
       document.getElementById('psm-agent-token-row').style.display='block';
       document.getElementById('psm-agent-token').value=src.agent_token||'';
-      document.getElementById('psm-agent-srcid').textContent=src.id;
       showToast('Fuente guardada — copia el token para configurar el agente');
     }else{
       closePhysicalSourceModal();
