@@ -1,0 +1,13 @@
+{
+  "dclock_url": "http://74.208.108.171:7474",
+  "source_id": 1,
+  "agent_token": "pega-aqui-el-token-que-te-dio-d-clock",
+  "sql": {
+    "host": "192.168.1.247",
+    "port": 63740,
+    "database": "MorphoManager",
+    "user": "Checadas",
+    "password": "pon-aqui-la-contrasena",
+    "encrypt": false
+  }
+}

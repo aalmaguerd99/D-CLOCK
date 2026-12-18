@@ -112,11 +112,67 @@ function resolveType(db, employeeId, src, row, ts) {
   return valid[0];
 }
 
+// Logica compartida entre modo "pull" (D-CLOCK se conecta a la BD) y modo "push"
+// (un agente dentro de la red del cliente lee la BD y empuja los renglones por HTTPS).
+// En ambos casos ya se tienen los renglones crudos del query configurado — solo falta
+// emparejar empleado, resolver entrada/salida e insertar el check_in.
+function applyRows(db, src, rows) {
+  let imported = 0, unmatched = 0, skippedAmbiguous = 0, maxCursorSeen = src.last_cursor_value;
+
+  const insertStmt = db.prepare(
+    "INSERT OR IGNORE INTO check_ins (employee_id, type, timestamp, device_id, source_id, external_ref, face_verified) VALUES (?, ?, ?, ?, ?, ?, 0)"
+  );
+  const updStatus = db.prepare("UPDATE check_ins SET attendance_status=?, detected_schedule_id=? WHERE id=?");
+
+  const applyAll = db.transaction((rows) => {
+    for (const row of rows) {
+      const cursorVal = row[src.cursor_column];
+      // cursorRepr pagina el query (siguiente corrida pide "> cursorRepr") — debe ser
+      // SOLO el valor de la columna cursor. external_ref en cambio dedupe-a el renglon
+      // ya importado: si el cursor es una fecha/folio compartido entre varios empleados
+      // (lo normal), usar solo cursorRepr como external_ref chocaria entre checadas de
+      // distintos empleados al mismo tiempo y una se perderia por el indice unico.
+      const cursorRepr = cursorVal instanceof Date ? fmtLocal(cursorVal) : String(cursorVal);
+
+      const empCode = row[src.employee_column];
+      if (empCode === null || empCode === undefined || String(empCode).trim() === "") { unmatched++; continue; }
+      const emp = db.prepare("SELECT id FROM employees WHERE UPPER(TRIM(employee_number))=UPPER(TRIM(?))").get(String(empCode));
+      if (!emp) { unmatched++; continue; }
+
+      const rawTs = row[src.timestamp_column];
+      const ts = fmtLocal(rawTs instanceof Date ? rawTs : new Date(rawTs));
+
+      const dbType = resolveType(db, emp.id, src, row, ts);
+      if (!dbType) { skippedAmbiguous++; continue; }
+
+      const deviceVal = src.device_column ? row[src.device_column] : null;
+      const deviceTag = `idemia:${src.name}${deviceVal ? ":" + deviceVal : ""}`;
+      const extRef = `${String(empCode).trim()}|${cursorRepr}${deviceVal ? "|" + deviceVal : ""}`;
+
+      const info = insertStmt.run(emp.id, dbType, ts, deviceTag, src.id, extRef);
+      if (info.changes > 0) {
+        imported++;
+        const { attendance_status, detected_schedule_id } = deps.computeAttendanceStatus(db, emp.id, ts, dbType);
+        if (attendance_status) updStatus.run(attendance_status, detected_schedule_id, info.lastInsertRowid);
+      }
+
+      // el query ya viene ORDER BY cursor ASC, asi que el ultimo renglon procesado
+      // siempre trae el cursor mas alto del lote (evita comparar como texto, que
+      // ordena mal numeros de distinta longitud, ej. "9" > "10").
+      maxCursorSeen = cursorRepr;
+    }
+  });
+  applyAll(rows);
+
+  return { imported, unmatched, skippedAmbiguous, maxCursorSeen };
+}
+
 async function runSync(getDb, sourceId) {
   const db = getDb();
   const src = db.prepare("SELECT * FROM physical_clock_sources WHERE id=?").get(sourceId);
   if (!src) throw new Error("fuente_no_encontrada");
   if (!src.active) return { skipped: true };
+  if (src.mode === "push") throw new Error("Esta fuente usa modo agente: el agente local es quien sincroniza, no D-CLOCK.");
 
   let pool;
   try {
@@ -127,7 +183,6 @@ async function runSync(getDb, sourceId) {
     throw e;
   }
 
-  let imported = 0, unmatched = 0, skippedAmbiguous = 0, maxCursorSeen = src.last_cursor_value;
   try {
     const lastCursor = src.last_cursor_value || await seedInitialCursor(pool, src);
     const request = pool.request();
@@ -140,50 +195,7 @@ async function runSync(getDb, sourceId) {
     const result = await request.query(q);
     const rows = result.recordset;
 
-    const insertStmt = db.prepare(
-      "INSERT OR IGNORE INTO check_ins (employee_id, type, timestamp, device_id, source_id, external_ref, face_verified) VALUES (?, ?, ?, ?, ?, ?, 0)"
-    );
-    const updStatus = db.prepare("UPDATE check_ins SET attendance_status=?, detected_schedule_id=? WHERE id=?");
-
-    const applyAll = db.transaction((rows) => {
-      for (const row of rows) {
-        const cursorVal = row[src.cursor_column];
-        // cursorRepr pagina el query (siguiente corrida pide "> cursorRepr") — debe ser
-        // SOLO el valor de la columna cursor. external_ref en cambio dedupe-a el renglon
-        // ya importado: si el cursor es una fecha/folio compartido entre varios empleados
-        // (lo normal), usar solo cursorRepr como external_ref chocaria entre checadas de
-        // distintos empleados al mismo tiempo y una se perderia por el indice unico.
-        const cursorRepr = cursorVal instanceof Date ? fmtLocal(cursorVal) : String(cursorVal);
-
-        const empCode = row[src.employee_column];
-        if (empCode === null || empCode === undefined || String(empCode).trim() === "") { unmatched++; continue; }
-        const emp = db.prepare("SELECT id FROM employees WHERE UPPER(TRIM(employee_number))=UPPER(TRIM(?))").get(String(empCode));
-        if (!emp) { unmatched++; continue; }
-
-        const rawTs = row[src.timestamp_column];
-        const ts = fmtLocal(rawTs instanceof Date ? rawTs : new Date(rawTs));
-
-        const dbType = resolveType(db, emp.id, src, row, ts);
-        if (!dbType) { skippedAmbiguous++; continue; }
-
-        const deviceVal = src.device_column ? row[src.device_column] : null;
-        const deviceTag = `idemia:${src.name}${deviceVal ? ":" + deviceVal : ""}`;
-        const extRef = `${String(empCode).trim()}|${cursorRepr}${deviceVal ? "|" + deviceVal : ""}`;
-
-        const info = insertStmt.run(emp.id, dbType, ts, deviceTag, src.id, extRef);
-        if (info.changes > 0) {
-          imported++;
-          const { attendance_status, detected_schedule_id } = deps.computeAttendanceStatus(db, emp.id, ts, dbType);
-          if (attendance_status) updStatus.run(attendance_status, detected_schedule_id, info.lastInsertRowid);
-        }
-
-        // el query ya viene ORDER BY cursor ASC, asi que el ultimo renglon procesado
-        // siempre trae el cursor mas alto del lote (evita comparar como texto, que
-        // ordena mal numeros de distinta longitud, ej. "9" > "10").
-        maxCursorSeen = cursorRepr;
-      }
-    });
-    applyAll(rows);
+    const { imported, unmatched, skippedAmbiguous, maxCursorSeen } = applyRows(db, src, rows);
 
     db.prepare(`UPDATE physical_clock_sources SET
       last_cursor_value=?, last_sync_at=datetime('now','localtime'), last_sync_status='ok',
@@ -199,6 +211,32 @@ async function runSync(getDb, sourceId) {
   }
 }
 
+// Modo agente: el agente ya trae los renglones (via su propia conexion local a la BD
+// del cliente) y solo los empuja aqui. No hay pool/credenciales que manejar.
+function pushRows(getDb, sourceId, rows) {
+  const db = getDb();
+  const src = db.prepare("SELECT * FROM physical_clock_sources WHERE id=?").get(sourceId);
+  if (!src) throw new Error("fuente_no_encontrada");
+  if (src.mode !== "push") throw new Error("Esta fuente no esta configurada en modo agente");
+  if (!src.active) return { skipped: true };
+
+  try {
+    const { imported, unmatched, skippedAmbiguous, maxCursorSeen } = applyRows(db, src, rows || []);
+
+    db.prepare(`UPDATE physical_clock_sources SET
+      last_cursor_value=?, last_sync_at=datetime('now','localtime'), last_sync_status='ok',
+      last_sync_count=?, last_sync_unmatched=?, last_error=NULL WHERE id=?`
+    ).run(maxCursorSeen ?? src.last_cursor_value, imported, unmatched, src.id);
+
+    if (imported > 0) deps.broadcast("data-changed", { resource: "check_ins" });
+    return { imported, unmatched, skippedAmbiguous, total: (rows || []).length };
+  } catch (e) {
+    db.prepare("UPDATE physical_clock_sources SET last_sync_status='error', last_error=?, last_sync_at=datetime('now','localtime') WHERE id=?")
+      .run(e.message?.slice(0, 500) || "error desconocido", src.id);
+    throw e;
+  }
+}
+
 function unschedule(sourceId) {
   const t = timers.get(sourceId);
   if (t) { clearInterval(t); timers.delete(sourceId); }
@@ -206,7 +244,7 @@ function unschedule(sourceId) {
 
 function schedule(getDb, src) {
   unschedule(src.id);
-  if (!src.active) return;
+  if (!src.active || src.mode === "push") return; // modo agente: nadie que D-CLOCK deba llamar por su cuenta
   const ms = Math.max(1, Number(src.poll_interval_minutes) || 5) * 60 * 1000;
   const t = setInterval(() => {
     runSync(getDb, src.id).catch((e) => console.error(`[physical-sync] fuente ${src.id} (${src.name}):`, e.message));
@@ -225,4 +263,4 @@ async function stopAll() {
   for (const id of [...pools.keys()]) await closePool(id);
 }
 
-module.exports = { init, testConnection, runSync, schedule, unschedule, startAll, stopAll, closePool };
+module.exports = { init, testConnection, runSync, pushRows, schedule, unschedule, startAll, stopAll, closePool };

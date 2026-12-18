@@ -2438,20 +2438,47 @@ input[type=range]{width:100%;accent-color:var(--accent)}
                 <input type="hidden" id="psm-id">
                 <div class="form-row"><label class="lbl">Nombre de la fuente</label><input type="text" id="psm-name" class="inp" placeholder="Ej. Checador IDEMIA - Planta Norte"></div>
 
-                <div style="font-weight:700;font-size:12.5px;margin:16px 0 6px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px">Conexión a su base de datos</div>
-                <div style="display:flex;gap:10px">
-                  <div class="form-row" style="flex:1"><label class="lbl">Tipo</label>
-                    <select id="psm-db-type" class="inp"><option value="mssql">SQL Server</option></select>
+                <div class="form-row" style="margin-top:6px"><label class="lbl">Cómo se conecta D-CLOCK a su BD</label>
+                  <select id="psm-mode" class="inp" onchange="togglePhysicalSourceMode()">
+                    <option value="pull">D-CLOCK se conecta directo a su BD</option>
+                    <option value="push">Agente local en su red envía los datos (BD en red privada)</option>
+                  </select>
+                </div>
+
+                <div id="psm-pull-block">
+                  <div style="font-weight:700;font-size:12.5px;margin:16px 0 6px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px">Conexión a su base de datos</div>
+                  <div style="display:flex;gap:10px">
+                    <div class="form-row" style="flex:1"><label class="lbl">Tipo</label>
+                      <select id="psm-db-type" class="inp"><option value="mssql">SQL Server</option></select>
+                    </div>
+                    <div class="form-row" style="flex:2"><label class="lbl">Host / IP</label><input type="text" id="psm-host" class="inp" placeholder="192.168.1.50"></div>
+                    <div class="form-row" style="width:90px"><label class="lbl">Puerto</label><input type="number" id="psm-port" class="inp" value="1433"></div>
                   </div>
-                  <div class="form-row" style="flex:2"><label class="lbl">Host / IP</label><input type="text" id="psm-host" class="inp" placeholder="192.168.1.50"></div>
-                  <div class="form-row" style="width:90px"><label class="lbl">Puerto</label><input type="number" id="psm-port" class="inp" value="1433"></div>
+                  <div style="display:flex;gap:10px;margin-top:10px">
+                    <div class="form-row" style="flex:1"><label class="lbl">Base de datos</label><input type="text" id="psm-database" class="inp"></div>
+                    <div class="form-row" style="flex:1"><label class="lbl">Usuario</label><input type="text" id="psm-username" class="inp"></div>
+                    <div class="form-row" style="flex:1"><label class="lbl">Contraseña</label><input type="password" id="psm-password" class="inp" placeholder="(sin cambios si se deja vacío)"></div>
+                  </div>
+                  <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;margin-top:10px"><input type="checkbox" id="psm-encrypt"> Usar conexión cifrada (SSL)</label>
                 </div>
-                <div style="display:flex;gap:10px;margin-top:10px">
-                  <div class="form-row" style="flex:1"><label class="lbl">Base de datos</label><input type="text" id="psm-database" class="inp"></div>
-                  <div class="form-row" style="flex:1"><label class="lbl">Usuario</label><input type="text" id="psm-username" class="inp"></div>
-                  <div class="form-row" style="flex:1"><label class="lbl">Contraseña</label><input type="password" id="psm-password" class="inp" placeholder="(sin cambios si se deja vacío)"></div>
+
+                <div id="psm-push-block" style="display:none">
+                  <div style="font-weight:700;font-size:12.5px;margin:16px 0 6px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px">Agente local</div>
+                  <div style="font-size:11.5px;color:var(--muted);line-height:1.6;background:var(--bg);padding:10px;border-radius:8px">
+                    Las credenciales de su base de datos no se guardan aquí — van solo en la configuración del agente, dentro de su red. Guarda esta fuente primero para generar el token, luego descarga/configura el agente con <code>physical-clock-agent</code> (carpeta del instalador).
+                  </div>
+                  <div id="psm-agent-token-row" style="display:none;margin-top:10px">
+                    <div class="form-row"><label class="lbl">Token del agente</label>
+                      <div style="display:flex;gap:6px">
+                        <input type="text" id="psm-agent-token" class="inp" readonly style="font-family:monospace;font-size:12px">
+                        <button type="button" class="btn btn-sm btn-ghost" onclick="copyAgentToken()">Copiar</button>
+                        <button type="button" class="btn btn-sm btn-ghost" onclick="regenerateAgentToken()">Regenerar</button>
+                      </div>
+                    </div>
+                    <div style="font-size:11.5px;color:var(--muted);margin-top:4px">Pega este token y el id de fuente (<span id="psm-agent-srcid"></span>) en <code>config.json</code> del agente, o descárgalo ya configurado:</div>
+                    <button type="button" class="btn btn-sm" style="margin-top:8px" onclick="downloadAgentPackage()">Descargar agente (.zip)</button>
+                  </div>
                 </div>
-                <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;margin-top:10px"><input type="checkbox" id="psm-encrypt"> Usar conexión cifrada (SSL)</label>
 
                 <div style="font-weight:700;font-size:12.5px;margin:16px 0 6px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px">Consulta de checadas</div>
                 <div class="form-row"><label class="lbl">Query SQL (SELECT de sus checadas)</label>
@@ -2487,7 +2514,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
                   <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;padding-bottom:10px"><input type="checkbox" id="psm-active" checked> Activo</label>
                 </div>
 
-                <div style="display:flex;gap:8px;align-items:center;margin-top:14px">
+                <div id="psm-test-row" style="display:flex;gap:8px;align-items:center;margin-top:14px">
                   <button class="btn btn-sm" onclick="testPhysicalSource()">Probar conexión</button>
                   <span id="psm-test-status" style="font-size:12px;color:var(--muted)"></span>
                 </div>
@@ -8297,14 +8324,18 @@ function renderPhysicalSources(){
     const estado=s.last_sync_at
       ?`${fmtTime(s.last_sync_at)} ${s.last_sync_status==='error'?'<span style="color:var(--red)">(error)</span>':`<span style="color:var(--green)">(${s.last_sync_count||0} nuevas)</span>`}`
       :'<span style="color:var(--muted)">Nunca</span>';
+    const host=s.mode==='push'?'<span class="badge badge-gray">Agente local</span>':`${esc(s.host)}:${s.port}`;
+    const syncBtn=s.mode==='push'
+      ?'<span style="font-size:11px;color:var(--muted)" title="El agente local sincroniza solo, no hay botón manual">Vía agente</span>'
+      :`<button class="btn btn-sm btn-ghost" onclick="syncPhysicalSourceNow(${s.id})" title="Sincronizar ahora">Sincronizar</button>`;
     return `<tr>
       <td>${esc(s.name)}</td>
-      <td style="font-family:monospace;font-size:12px">${esc(s.host)}:${s.port}</td>
+      <td style="font-family:monospace;font-size:12px">${host}</td>
       <td>${s.poll_interval_minutes} min</td>
       <td>${s.active?'<span class="badge badge-green">Sí</span>':'<span class="badge badge-gray">No</span>'}</td>
       <td style="font-size:12px" title="${s.last_error?esc(s.last_error):''}">${estado}</td>
       <td style="white-space:nowrap">
-        <button class="btn btn-sm btn-ghost" onclick="syncPhysicalSourceNow(${s.id})" title="Sincronizar ahora">Sincronizar</button>
+        ${syncBtn}
         <button class="btn btn-sm btn-ghost" onclick="openPhysicalSourceModal(${s.id})" title="Editar">Editar</button>
         <button class="btn btn-sm btn-ghost" style="color:var(--red)" onclick="deletePhysicalSource(${s.id})" title="Eliminar">Eliminar</button>
       </td>
@@ -8312,11 +8343,57 @@ function renderPhysicalSources(){
   }).join('');
 }
 
+function togglePhysicalSourceMode(){
+  const push=document.getElementById('psm-mode').value==='push';
+  document.getElementById('psm-pull-block').style.display=push?'none':'';
+  document.getElementById('psm-push-block').style.display=push?'':'none';
+  document.getElementById('psm-test-row').style.display=push?'none':'';
+}
+async function copyAgentToken(){
+  const v=document.getElementById('psm-agent-token').value;
+  if(!v)return;
+  try{await navigator.clipboard.writeText(v);showToast('Token copiado');}catch{showToast('No se pudo copiar','error');}
+}
+async function downloadAgentPackage(){
+  const id=document.getElementById('psm-id').value;
+  if(!id){showToast('Guarda la fuente primero','error');return;}
+  try{
+    const r=await fetch(BASE+`/api/admin/physical-sources/${id}/agent-package`,{headers:{"x-auth-token":TOKEN}});
+    if(!r.ok){const t=await r.text().catch(()=>"");throw new Error(t.slice(0,160));}
+    const blob=await r.blob();
+    const name=(r.headers.get('content-disposition')||'').match(/filename="?([^"]+)"?/)?.[1]||'agente-dclock.zip';
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a'); a.href=url; a.download=name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),2000);
+  }catch(e){showToast('Error: '+e.message,'error');}
+}
+async function regenerateAgentToken(){
+  const id=document.getElementById('psm-id').value;
+  if(!id){showToast('Guarda la fuente primero','error');return;}
+  if(!confirm('¿Regenerar el token? El agente actual dejará de poder enviar datos hasta que actualices su config.json.'))return;
+  try{
+    const r=await api('POST',`/api/admin/physical-sources/${id}/regenerate-token`,{});
+    document.getElementById('psm-agent-token').value=r.agent_token;
+    showToast('Token regenerado');
+    loadPhysicalSources();
+  }catch(e){showToast('Error: '+e.message,'error');}
+}
 function openPhysicalSourceModal(id){
   const s=id?_physicalSources.find(x=>x.id===id):null;
   document.getElementById('psm-title').textContent=s?'Editar fuente de checador físico':'Nueva fuente de checador físico';
   document.getElementById('psm-id').value=s?.id||'';
   document.getElementById('psm-name').value=s?.name||'';
+  document.getElementById('psm-mode').value=s?.mode||'pull';
+  togglePhysicalSourceMode();
+  const tokRow=document.getElementById('psm-agent-token-row');
+  if(s?.mode==='push'&&s?.agent_token){
+    tokRow.style.display='block';
+    document.getElementById('psm-agent-token').value=s.agent_token;
+    document.getElementById('psm-agent-srcid').textContent=s.id;
+  }else{
+    tokRow.style.display='none';
+    document.getElementById('psm-agent-token').value='';
+  }
   document.getElementById('psm-db-type').value=s?.db_type||'mssql';
   document.getElementById('psm-host').value=s?.host||'';
   document.getElementById('psm-port').value=s?.port||1433;
@@ -8348,6 +8425,7 @@ function closePhysicalSourceModal(){
 function physicalSourceFormData(){
   return {
     name:document.getElementById('psm-name').value.trim(),
+    mode:document.getElementById('psm-mode').value,
     db_type:document.getElementById('psm-db-type').value,
     host:document.getElementById('psm-host').value.trim(),
     port:Number(document.getElementById('psm-port').value)||1433,
@@ -8376,6 +8454,11 @@ async function testPhysicalSource(){
   const id=document.getElementById('psm-id').value;
   const body=physicalSourceFormData();
   if(id)body.id=Number(id);
+  if(body.mode==='push'){
+    statusEl.textContent='Modo agente: la prueba de conexión la hace el agente desde su red (ver README del agente)';
+    statusEl.style.color='var(--muted)';
+    return;
+  }
   if(!body.host||!body.database_name||!body.username||!body.query||!body.cursor_column){
     statusEl.textContent='Completa host, BD, usuario, query y columna incremental primero';
     statusEl.style.color='var(--red)';
@@ -8399,16 +8482,28 @@ async function testPhysicalSource(){
 async function submitPhysicalSource(){
   const id=document.getElementById('psm-id').value;
   const body=physicalSourceFormData();
-  if(!body.name||!body.host||!body.database_name||!body.username||(!id&&!body.password)||!body.query||!body.cursor_column||!body.employee_column||!body.timestamp_column){
+  const isPush=body.mode==='push';
+  if(!body.name||!body.query||!body.cursor_column||!body.employee_column||!body.timestamp_column){
     showToast('Faltan campos requeridos','error');
     return;
   }
+  if(!isPush&&(!body.host||!body.database_name||!body.username||(!id&&!body.password))){
+    showToast('Faltan campos de conexión a la BD','error');
+    return;
+  }
   try{
-    if(id)await api('PUT',`/api/admin/physical-sources/${id}`,body);
-    else await api('POST','/api/admin/physical-sources',body);
-    closePhysicalSourceModal();
-    loadPhysicalSources();
-    showToast('Fuente guardada');
+    const src=id?await api('PUT',`/api/admin/physical-sources/${id}`,body):await api('POST','/api/admin/physical-sources',body);
+    await loadPhysicalSources();
+    if(isPush){
+      document.getElementById('psm-id').value=src.id;
+      document.getElementById('psm-agent-token-row').style.display='block';
+      document.getElementById('psm-agent-token').value=src.agent_token||'';
+      document.getElementById('psm-agent-srcid').textContent=src.id;
+      showToast('Fuente guardada — copia el token para configurar el agente');
+    }else{
+      closePhysicalSourceModal();
+      showToast('Fuente guardada');
+    }
   }catch(e){showToast('Error: '+e.message,'error');}
 }
 

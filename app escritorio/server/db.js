@@ -331,6 +331,12 @@ function init(dataDir) {
     // de jornada laboral, DOF 16/12/2026, Decima): antes de usar reconocimiento facial
     // hay que informar al trabajador. Se registra cuando cada empleado lo acepta.
     "ALTER TABLE employees ADD COLUMN privacy_notice_accepted_at TEXT",
+    // v1.7.47 — modo "agente local" para checadores fisicos cuya BD esta en una red
+    // privada inalcanzable desde el servidor de D-CLOCK (ej. VPS vs LAN del cliente):
+    // en vez de que D-CLOCK se conecte a su BD, un agente dentro de su red lee y empuja
+    // los checadas por HTTPS. Las credenciales de su BD nunca se guardan aqui.
+    "ALTER TABLE physical_clock_sources ADD COLUMN mode TEXT NOT NULL DEFAULT 'pull'",
+    "ALTER TABLE physical_clock_sources ADD COLUMN agent_token TEXT",
   ];
   for (const sql of migrations) {
     try { db.exec(sql); } catch {}

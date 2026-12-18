@@ -1,0 +1,15 @@
+{
+  "name": "dclock-physical-agent",
+  "version": "1.0.0",
+  "description": "Agente local: lee checadas de la BD del cliente y las empuja a D-CLOCK por HTTPS",
+  "main": "agent.js",
+  "scripts": {
+    "start": "node agent.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "mssql": "^12.8.4"
+  }
+}

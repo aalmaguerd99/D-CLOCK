@@ -1715,11 +1715,15 @@ app.post("/api/report-schedules/:id/run-now", auth, async (req, res) => {
 });
 
 // ── Integracion con checadores fisicos de terceros (BD externa, ej. IDEMIA) ──
+// Modo "pull": D-CLOCK se conecta directo a su BD (requiere que sea alcanzable desde
+// el servidor de D-CLOCK). Modo "push": un agente dentro de su red lee la BD y empuja
+// los renglones por HTTPS (ver endpoints /api/agent/* mas abajo) — util cuando su BD
+// esta en una red privada que el servidor de D-CLOCK no puede alcanzar.
 const PHYSICAL_SRC_FIELDS = [
   "name", "db_type", "host", "port", "database_name", "username", "password", "encrypt",
   "query", "cursor_column", "cursor_type", "employee_column", "timestamp_column",
   "type_column", "type_value_entrada", "type_value_salida", "device_column",
-  "start_from", "poll_interval_minutes", "active",
+  "start_from", "poll_interval_minutes", "active", "mode",
 ];
 function maskSource(s) {
   const { password, ...rest } = s;
@@ -1731,12 +1735,26 @@ app.get("/api/admin/physical-sources", auth, (req, res) => {
 });
 app.post("/api/admin/physical-sources", auth, (req, res) => {
   const b = req.body || {};
-  if (!b.name?.trim() || !b.host?.trim() || !b.database_name?.trim() || !b.username?.trim() || !b.password?.trim() || !b.query?.trim() || !b.cursor_column?.trim() || !b.employee_column?.trim() || !b.timestamp_column?.trim()) {
+  const isPush = b.mode === "push";
+  if (!b.name?.trim() || !b.query?.trim() || !b.cursor_column?.trim() || !b.employee_column?.trim() || !b.timestamp_column?.trim()) {
     return res.status(400).json({ error: "Faltan campos requeridos" });
   }
+  if (!isPush && (!b.host?.trim() || !b.database_name?.trim() || !b.username?.trim() || !b.password?.trim())) {
+    return res.status(400).json({ error: "Faltan campos de conexion a la BD" });
+  }
   const cols = PHYSICAL_SRC_FIELDS;
-  const vals = cols.map(c => c === "encrypt" || c === "active" ? (b[c] ? 1 : 0) : (b[c] ?? null));
+  const vals = cols.map(c => {
+    if (c === "encrypt" || c === "active") return b[c] ? 1 : 0;
+    if (c === "mode") return isPush ? "push" : "pull";
+    if (isPush && ["host", "database_name", "username", "password"].includes(c)) return "";
+    if (c === "port") return b[c] || 1433;
+    return b[c] ?? null;
+  });
   const r = DB.getDb().prepare(`INSERT INTO physical_clock_sources (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`).run(...vals);
+  if (isPush) {
+    const token = crypto.randomBytes(24).toString("hex");
+    DB.getDb().prepare("UPDATE physical_clock_sources SET agent_token=? WHERE id=?").run(token, r.lastInsertRowid);
+  }
   const src = DB.getDb().prepare("SELECT * FROM physical_clock_sources WHERE id=?").get(r.lastInsertRowid);
   PhysicalSync.schedule(DB.getDb, src);
   res.json(maskSource(src));
@@ -1746,17 +1764,62 @@ app.put("/api/admin/physical-sources/:id", auth, (req, res) => {
   const existing = db.prepare("SELECT * FROM physical_clock_sources WHERE id=?").get(req.params.id);
   if (!existing) return res.status(404).json({ error: "No encontrado" });
   const b = req.body || {};
+  const isPush = (b.mode ?? existing.mode) === "push";
   const cols = PHYSICAL_SRC_FIELDS;
   const vals = cols.map(c => {
     if (c === "password") return b.password?.trim() ? b.password : existing.password;
     if (c === "encrypt" || c === "active") return b[c] ? 1 : 0;
+    if (c === "mode") return isPush ? "push" : "pull";
+    if (isPush && ["host", "database_name", "username", "password"].includes(c)) return "";
     return b[c] ?? existing[c];
   });
   db.prepare(`UPDATE physical_clock_sources SET ${cols.map(c => c + "=?").join(",")} WHERE id=?`).run(...vals, req.params.id);
+  if (isPush && !existing.agent_token) {
+    const token = crypto.randomBytes(24).toString("hex");
+    db.prepare("UPDATE physical_clock_sources SET agent_token=? WHERE id=?").run(token, req.params.id);
+  }
   const src = db.prepare("SELECT * FROM physical_clock_sources WHERE id=?").get(req.params.id);
   PhysicalSync.unschedule(src.id);
   PhysicalSync.closePool(src.id).finally(() => PhysicalSync.schedule(DB.getDb, src));
   res.json(maskSource(src));
+});
+app.post("/api/admin/physical-sources/:id/regenerate-token", auth, (req, res) => {
+  const db = DB.getDb();
+  const existing = db.prepare("SELECT * FROM physical_clock_sources WHERE id=?").get(req.params.id);
+  if (!existing) return res.status(404).json({ error: "No encontrado" });
+  if (existing.mode !== "push") return res.status(400).json({ error: "Esta fuente no usa modo agente" });
+  const token = crypto.randomBytes(24).toString("hex");
+  db.prepare("UPDATE physical_clock_sources SET agent_token=? WHERE id=?").run(token, req.params.id);
+  res.json({ agent_token: token });
+});
+app.get("/api/admin/physical-sources/:id/agent-package", auth, (req, res) => {
+  const src = DB.getDb().prepare("SELECT * FROM physical_clock_sources WHERE id=?").get(req.params.id);
+  if (!src) return res.status(404).json({ error: "No encontrado" });
+  if (src.mode !== "push") return res.status(400).json({ error: "Esta fuente no usa modo agente" });
+  if (!src.agent_token) return res.status(400).json({ error: "La fuente no tiene token de agente, guardala de nuevo" });
+
+  const archiver = require("archiver");
+  const agentDir = path.join(__dirname, "..", "physical-clock-agent");
+  const dclockUrl = `${req.protocol}://${req.get("host")}`;
+  const config = {
+    dclock_url: dclockUrl,
+    source_id: src.id,
+    agent_token: src.agent_token,
+    sql: {
+      host: "", port: 1433, database: "", user: "", password: "", encrypt: false,
+    },
+  };
+
+  const safeName = String(src.name || "checador").replace(/[^a-z0-9_-]+/gi, "_");
+  res.attachment(`agente-dclock-${safeName}.zip`);
+  const archive = archiver("zip", { zlib: { level: 9 } });
+  archive.on("error", (e) => { try { res.status(500).end(); } catch {} console.error("[agent-package]", e.message); });
+  archive.pipe(res);
+  archive.file(path.join(agentDir, "agent.js"), { name: "agent.js" });
+  archive.file(path.join(agentDir, "package.json"), { name: "package.json" });
+  archive.file(path.join(agentDir, "README.md"), { name: "README.md" });
+  archive.append(JSON.stringify(config, null, 2), { name: "config.json" });
+  archive.finalize();
 });
 app.delete("/api/admin/physical-sources/:id", auth, async (req, res) => {
   PhysicalSync.unschedule(req.params.id);
@@ -1780,6 +1843,35 @@ app.post("/api/admin/physical-sources/test", auth, async (req, res) => {
 app.post("/api/admin/physical-sources/:id/sync", auth, async (req, res) => {
   try {
     const result = await PhysicalSync.runSync(DB.getDb, req.params.id);
+    res.json(result);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+// ── Agente local de checador fisico (modo "push") ──
+// Sin sesion admin: el agente corre fuera de este servidor, se autentica solo con el
+// token de la fuente (header X-Agent-Token). timingSafeEqual evita filtrar el token
+// por diferencias de tiempo en la comparacion.
+function agentAuthSource(req, res) {
+  const token = req.get("x-agent-token") || "";
+  const src = DB.getDb().prepare("SELECT * FROM physical_clock_sources WHERE id=?").get(req.params.id);
+  if (!src || src.mode !== "push" || !src.agent_token) { res.status(404).json({ error: "fuente_no_encontrada" }); return null; }
+  const a = Buffer.from(String(token)); const b = Buffer.from(String(src.agent_token));
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) { res.status(401).json({ error: "token_invalido" }); return null; }
+  return src;
+}
+app.get("/api/agent/physical-sources/:id/config", (req, res) => {
+  const src = agentAuthSource(req, res);
+  if (!src) return;
+  const { password, username, host, port, database_name, agent_token, ...rest } = src;
+  res.json(rest);
+});
+app.post("/api/agent/physical-sources/:id/push", (req, res) => {
+  const src = agentAuthSource(req, res);
+  if (!src) return;
+  try {
+    const result = PhysicalSync.pushRows(DB.getDb, req.params.id, req.body?.rows || []);
     res.json(result);
   } catch (e) {
     res.status(400).json({ error: e.message });

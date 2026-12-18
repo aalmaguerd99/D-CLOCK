@@ -11,3 +11,4 @@ out/
 .expo/
 .agents/
 skills-lock.json
+physical-clock-agent/config.json

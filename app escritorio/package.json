@@ -1,6 +1,6 @@
 {
   "name": "dclock-desktop",
-  "version": "1.7.47",
+  "version": "1.7.48",
   "description": "D-CLOCK — Sistema de Checador Empresarial",
   "main": "main.js",
   "scripts": {
@@ -9,6 +9,7 @@
     "dist-portable": "electron-builder --win portable --x64"
   },
   "dependencies": {
+    "archiver": "^8.0.0",
     "bcryptjs": "^3.0.3",
     "better-sqlite3": "^12.10.0",
     "dotenv": "^16.3.1",
