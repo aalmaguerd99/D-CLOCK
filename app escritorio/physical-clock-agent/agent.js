@@ -84,19 +84,28 @@ async function installWizard(cfg) {
   saveConfig(cfg);
   console.log("\nConfiguracion guardada.");
 
-  registerScheduledTask(cfg.poll_interval_minutes || 5);
-  console.log(`Tarea programada "${TASK_NAME}" creada (cada ${cfg.poll_interval_minutes || 5} min).\n`);
+  try {
+    registerScheduledTask(cfg.poll_interval_minutes || 5);
+    console.log(`Tarea programada "${TASK_NAME}" creada (cada ${cfg.poll_interval_minutes || 5} min).\n`);
+  } catch (e) {
+    console.log(`\n[aviso] No se pudo crear la tarea programada automaticamente (${e.message.trim()}).`);
+    console.log(`Hazlo a mano: clic derecho sobre "${path.basename(EXE_PATH)}" -> Ejecutar como administrador, o crea`);
+    console.log(`la tarea en el Programador de tareas apuntando a este .exe con el argumento --task.\n`);
+  }
   return cfg;
 }
 
 function registerScheduledTask(intervalMinutes) {
   const exe = EXE_PATH;
   try { execFileSync("schtasks", ["/delete", "/tn", TASK_NAME, "/f"], { stdio: "ignore" }); } catch {}
+  // Sin /rl highest: ese nivel pide permisos de administrador (Acceso denegado si
+  // se corre como usuario normal) y no lo necesitamos, la tarea solo lee la BD y
+  // hace peticiones HTTPS.
   execFileSync("schtasks", [
     "/create", "/tn", TASK_NAME,
     "/tr", `"${exe}" --task`,
     "/sc", "minute", "/mo", String(Math.max(1, Number(intervalMinutes) || 5)),
-    "/rl", "highest", "/f",
+    "/f",
   ]);
 }
 function unregisterScheduledTask() {
