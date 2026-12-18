@@ -1564,7 +1564,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
                       <button onclick="weekOffset++;loadAssignments()" title="Siguiente semana">&#8594;</button>
                       <button onclick="weekOffset=0;loadAssignments()" style="font-size:11px;padding:5px 10px">Hoy</button>
                     </div>
-                    <select id="hor-dept-filter" class="inp" style="font-size:12px;padding:5px 8px;width:160px" onchange="empPickerSyncDept('hor');renderWeek()">
+                    <select id="hor-dept-filter" class="inp" style="font-size:12px;padding:5px 8px;width:160px" onchange="setHorariosDeptFilter(this.value)">
                       <option value="">Todos los departamentos</option>
                     </select>
                     <div class="emp-picker" style="width:170px">
@@ -2241,6 +2241,23 @@ input[type=range]{width:100%;accent-color:var(--accent)}
                   <input type="number" id="cfg-max-hours" class="inp" min="1" max="24" step="0.5" style="width:100%">
                 </div>
                 <button class="btn btn-primary btn-sm" onclick="saveMaxHoursConfig()">Guardar</button>
+              </div>
+            </div>
+
+            <!-- RFC o registro patronal de la empresa -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Datos fiscales de la empresa</div>
+                  <div class="card-sub">RFC o registro patronal — se incluye en el registro electrónico de jornada exportado</div>
+                </div>
+              </div>
+              <div class="card-body" style="display:flex;flex-direction:column;gap:14px">
+                <div>
+                  <label class="label">RFC / Registro patronal</label>
+                  <input type="text" id="cfg-company-rfc" class="inp" maxlength="20" style="width:100%;text-transform:uppercase">
+                </div>
+                <button class="btn btn-primary btn-sm" onclick="saveCompanyRfcConfig()">Guardar</button>
               </div>
             </div>
 
@@ -6746,28 +6763,29 @@ function attendanceDetailRows(report){
   for(const r of report){
     for(const d of r.days){
       rows.push({
-        empleado:r.name, numero_empleado:r.employee_number||'', fecha:d.date, dia:d.dow,
+        empleado:r.name, numero_empleado:r.employee_number||'', curp:r.curp||'', puesto:r.job_title||'',
+        fecha:d.date, dia:d.dow,
         estado:(ATT_STATUS_LABELS_EXPORT[d.status]||d.status)+(d.deviation?' (desviacion)':''),
         entrada:d.checkin_time||'', salida:d.salida_time||'',
         inicio_descanso:d.descanso_in_time||'', fin_descanso:d.descanso_out_time||'',
-        horas_trabajadas:d.hours_worked??'', horario_esperado:d.expectedShiftName||'',
+        horas_ordinarias:d.hours_ordinary??'', horas_extra:d.hours_extra??'', horario_esperado:d.expectedShiftName||'',
       });
     }
   }
   return rows;
 }
-async function getReportCompanyLabel_client(){
-  try{const i=await api('GET','/api/info');return i?.razon_social||i?.company_name||'D-CLOCK';}catch{return'D-CLOCK';}
+async function getReportCompanyInfo_client(){
+  try{const i=await api('GET','/api/info');return{nombre:i?.razon_social||i?.company_name||'D-CLOCK',rfc:i?.company_rfc||''};}catch{return{nombre:'D-CLOCK',rfc:''};}
 }
 function downloadAttendanceCSV(){
   if(!_attData)return;
   const{from,to}=_attData;
   const{report}=getFilteredAttReport();
   const rows=attendanceDetailRows(report);
-  const headers=['Empleado','No. Empleado','Fecha','Dia','Estado','Entrada','Salida','Inicio descanso','Fin descanso','Horas trabajadas','Horario esperado'];
+  const headers=['Empleado','No. Empleado','CURP','Puesto','Fecha','Dia','Estado','Entrada','Salida','Inicio descanso','Fin descanso','Horas ordinarias','Horas extra','Horario esperado'];
   const escCsv=v=>{v=(v===null||v===undefined)?'':String(v);return/[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;};
   const lines=[headers.map(escCsv).join(',')];
-  for(const r of rows)lines.push([r.empleado,r.numero_empleado,r.fecha,r.dia,r.estado,r.entrada,r.salida,r.inicio_descanso,r.fin_descanso,r.horas_trabajadas,r.horario_esperado].map(escCsv).join(','));
+  for(const r of rows)lines.push([r.empleado,r.numero_empleado,r.curp,r.puesto,r.fecha,r.dia,r.estado,r.entrada,r.salida,r.inicio_descanso,r.fin_descanso,r.horas_ordinarias,r.horas_extra,r.horario_esperado].map(escCsv).join(','));
   const csv='﻿'+lines.join('\r\n');
   const a=document.createElement('a');
   a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
@@ -6777,8 +6795,8 @@ async function downloadAttendanceJSON(){
   if(!_attData)return;
   const{from,to}=_attData;
   const{report}=getFilteredAttReport();
-  const empleador=await getReportCompanyLabel_client();
-  const payload={empleador,periodo:{from,to},generado:new Date().toISOString(),registros:attendanceDetailRows(report)};
+  const empresa=await getReportCompanyInfo_client();
+  const payload={empleador:empresa.nombre,empleador_rfc:empresa.rfc||null,periodo:{from,to},generado:new Date().toISOString(),registros:attendanceDetailRows(report)};
   const a=document.createElement('a');
   a.href=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
   a.download=`D-CLOCK_Asistencia_${from}_${to}.json`;a.click();
@@ -6788,11 +6806,11 @@ async function downloadAttendancePDF(){
   if(!window.dclock?.exportPdf)return alert('Exportar PDF solo esta disponible en la app de escritorio');
   const{from,to}=_attData;
   const{report}=getFilteredAttReport();
-  const empleador=await getReportCompanyLabel_client();
+  const empresa=await getReportCompanyInfo_client();
   const rows=attendanceDetailRows(report);
   const today=new Date().toISOString().slice(0,10);
   const escHtml=v=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-  const trs=rows.map(r=>`<tr><td>${escHtml(r.empleado)}</td><td>${escHtml(r.numero_empleado)}</td><td>${escHtml(r.fecha)}</td><td>${escHtml(r.dia)}</td><td>${escHtml(r.estado)}</td><td>${escHtml(r.entrada)}</td><td>${escHtml(r.salida)}</td><td>${escHtml(r.inicio_descanso)}</td><td>${escHtml(r.fin_descanso)}</td><td>${escHtml(r.horas_trabajadas)}</td></tr>`).join('');
+  const trs=rows.map(r=>`<tr><td>${escHtml(r.empleado)}</td><td>${escHtml(r.numero_empleado)}</td><td>${escHtml(r.curp)}</td><td>${escHtml(r.puesto)}</td><td>${escHtml(r.fecha)}</td><td>${escHtml(r.dia)}</td><td>${escHtml(r.estado)}</td><td>${escHtml(r.entrada)}</td><td>${escHtml(r.salida)}</td><td>${escHtml(r.inicio_descanso)}</td><td>${escHtml(r.fin_descanso)}</td><td>${escHtml(r.horas_ordinarias)}</td><td>${escHtml(r.horas_extra)}</td></tr>`).join('');
   const html=`<!doctype html><html><head><meta charset="utf-8"><style>
     body{font-family:Arial,sans-serif;font-size:9pt;color:#0f172a;margin:24px}
     h1{font-size:14pt;margin:0 0 2px}
@@ -6801,9 +6819,9 @@ async function downloadAttendancePDF(){
     th,td{border:1px solid #cbd5e1;padding:3px 6px;text-align:left;font-size:8pt}
     th{background:#1e3a8a;color:#fff}
   </style></head><body>
-    <h1>${escHtml(empleador)}</h1>
-    <div class="meta">Registro electr&oacute;nico de jornada laboral &middot; Per&iacute;odo ${escHtml(from)} a ${escHtml(to)} &middot; Generado el ${escHtml(today)} &middot; D-CLOCK / D99-TECH</div>
-    <table><thead><tr><th>Empleado</th><th>No.</th><th>Fecha</th><th>D&iacute;a</th><th>Estado</th><th>Entrada</th><th>Salida</th><th>Inicio descanso</th><th>Fin descanso</th><th>Horas</th></tr></thead><tbody>${trs}</tbody></table>
+    <h1>${escHtml(empresa.nombre)}</h1>
+    <div class="meta">${empresa.rfc?`RFC: ${escHtml(empresa.rfc)} &middot; `:''}Registro electr&oacute;nico de jornada laboral &middot; Per&iacute;odo ${escHtml(from)} a ${escHtml(to)} &middot; Generado el ${escHtml(today)} &middot; D-CLOCK / D99-TECH</div>
+    <table><thead><tr><th>Empleado</th><th>No.</th><th>CURP</th><th>Puesto</th><th>Fecha</th><th>D&iacute;a</th><th>Estado</th><th>Entrada</th><th>Salida</th><th>Inicio descanso</th><th>Fin descanso</th><th>Hrs. ord.</th><th>Hrs. extra</th></tr></thead><tbody>${trs}</tbody></table>
   </body></html>`;
   const r=await window.dclock.exportPdf(html,`D-CLOCK_Asistencia_${from}_${to}.pdf`);
   if(r?.error)alert('Error al exportar PDF: '+r.error);
@@ -8078,6 +8096,7 @@ async function loadConfiguracion(){
   loadHistoryLimit();
   loadPhysicalSources();
   loadMaxHoursConfig();
+  loadCompanyRfcConfig();
 }
 
 async function loadMaxHoursConfig(){
@@ -8092,6 +8111,19 @@ async function saveMaxHoursConfig(){
   if(!(val>0&&val<=24)){showToast('Valor inválido (1-24 horas)','error');return;}
   await api('POST','/api/config/max-daily-hours',{max_daily_hours:val});
   showToast('Jornada máxima actualizada');
+}
+
+async function loadCompanyRfcConfig(){
+  try{
+    const d=await api('GET','/api/config/company-rfc');
+    const el=document.getElementById('cfg-company-rfc');
+    if(el)el.value=d.company_rfc||'';
+  }catch(e){}
+}
+async function saveCompanyRfcConfig(){
+  const val=document.getElementById('cfg-company-rfc').value.trim();
+  await api('POST','/api/config/company-rfc',{company_rfc:val});
+  showToast('RFC de la empresa actualizado');
 }
 
 // ── Reportes automáticos por correo ───────────────────

@@ -510,6 +510,18 @@ app.post("/api/config/max-daily-hours", auth, (req, res) => {
   res.json({ ok: true });
 });
 
+// ── RFC o registro patronal del empleador (Cuarta, fraccion II de la ley de
+// registro electronico de jornada): se exige en el registro, ademas de
+// razon_social/company_name que ya vienen del servidor de licencias.
+app.get("/api/config/company-rfc", auth, (req, res) => {
+  res.json({ company_rfc: DB.getDb().prepare("SELECT value FROM config WHERE key='company_rfc'").get()?.value || "" });
+});
+app.post("/api/config/company-rfc", auth, (req, res) => {
+  const value = String(req.body.company_rfc || "").trim().toUpperCase();
+  DB.getDb().prepare("INSERT OR REPLACE INTO config VALUES ('company_rfc',?)").run(value);
+  res.json({ ok: true });
+});
+
 // ── Vale de despensa (opcional): dias trabajados x tarifa diaria ──
 app.get("/api/config/vale-despensa", auth, (req, res) => {
   const db = DB.getDb();
@@ -680,10 +692,11 @@ app.get("/api/info", (req, res) => {
   const db = DB.getDb();
   const company_name = db.prepare("SELECT value FROM config WHERE key='company_name'").get()?.value || "D-CLOCK";
   const razon_social = db.prepare("SELECT value FROM config WHERE key='razon_social'").get()?.value || null;
+  const company_rfc  = db.prepare("SELECT value FROM config WHERE key='company_rfc'").get()?.value || null;
   const logo         = db.prepare("SELECT value FROM config WHERE key='company_logo'").get()?.value || null;
   const historyLimitRaw = db.prepare("SELECT value FROM config WHERE key='employee_history_limit_days'").get()?.value;
   const history_limit_days = historyLimitRaw ? Number(historyLimitRaw) : null; // null = sin límite
-  res.json({ company_name, razon_social, logo, version: APP_VERSION, port: LOCAL_PORT, https_port: HTTPS_PORT, history_limit_days });
+  res.json({ company_name, razon_social, company_rfc, logo, version: APP_VERSION, port: LOCAL_PORT, https_port: HTTPS_PORT, history_limit_days });
 });
 
 app.get("/api/config/history-limit", auth, (req, res) => {
@@ -1614,35 +1627,41 @@ function getReportCompanyLabel() {
   const companyName = db.prepare("SELECT value FROM config WHERE key='company_name'").get()?.value;
   return razonSocial || companyName || "D-CLOCK";
 }
+// RFC o registro patronal (Cuarta, fraccion II) — linea aparte del nombre porque
+// no todos los clientes lo tienen capturado.
+function getReportCompanyRfc() {
+  return DB.getDb().prepare("SELECT value FROM config WHERE key='company_rfc'").get()?.value || null;
+}
 function withCompanyHeader(headerRow, dataRows) {
-  return [[getReportCompanyLabel()], [], headerRow, ...dataRows];
+  const rfc = getReportCompanyRfc();
+  return [[getReportCompanyLabel()], rfc ? [`RFC: ${rfc}`] : [], [], headerRow, ...dataRows];
 }
 
 function buildAttendanceExcel(from, to) {
   const { report } = computeAttendanceReport(from, to);
 
-  const resumenHeader = ["#", "Empleado", "Horario", "A tiempo", "Retardos", "Faltas", "Desviaciones", "Horas trabajadas"];
-  const resumenRows = report.map(r => [r.employee_number || "", r.name, r.defaultShift, r.summary.aT, r.summary.ret, r.summary.falt, r.summary.dev, r.summary.totalHrs]);
+  const resumenHeader = ["#", "Empleado", "CURP", "RFC", "Puesto", "Horario", "A tiempo", "Retardos", "Faltas", "Desviaciones", "Horas ordinarias", "Horas extra"];
+  const resumenRows = report.map(r => [r.employee_number || "", r.name, r.curp || "", r.rfc || "", r.job_title || "", r.defaultShift, r.summary.aT, r.summary.ret, r.summary.falt, r.summary.dev, r.summary.totalHrs - r.summary.totalExtraHrs, r.summary.totalExtraHrs]);
 
-  const detalleHeader = ["#", "Empleado", "Fecha", "Día", "Estado", "Entrada", "Salida", "Inicio descanso", "Fin descanso", "Horas trabajadas", "Horario esperado", "Desviación"];
+  const detalleHeader = ["#", "Empleado", "CURP", "Puesto", "Fecha", "Día", "Estado", "Entrada", "Salida", "Inicio descanso", "Fin descanso", "Horas ordinarias", "Horas extra", "Horario esperado", "Desviación"];
   const detalleRows = [];
   for (const r of report) {
     for (const d of r.days) {
       detalleRows.push([
-        r.employee_number || "", r.name, d.date, d.dow,
+        r.employee_number || "", r.name, r.curp || "", r.job_title || "", d.date, d.dow,
         STATUS_LABELS[d.status] || d.status, d.checkin_time || "", d.salida_time || "",
         d.descanso_in_time || "", d.descanso_out_time || "",
-        d.hours_worked ?? "", d.expectedShiftName || "", d.deviation ? "Sí" : "No",
+        d.hours_ordinary ?? "", d.hours_extra ?? "", d.expectedShiftName || "", d.deviation ? "Sí" : "No",
       ]);
     }
   }
 
   const wb = XLSX.utils.book_new();
   const wsResumen = XLSX.utils.aoa_to_sheet(withCompanyHeader(resumenHeader, resumenRows));
-  wsResumen["!cols"] = [{ wch: 8 }, { wch: 28 }, { wch: 18 }, { wch: 10 }, { wch: 10 }, { wch: 9 }, { wch: 13 }, { wch: 16 }];
+  wsResumen["!cols"] = [{ wch: 8 }, { wch: 28 }, { wch: 20 }, { wch: 15 }, { wch: 18 }, { wch: 18 }, { wch: 10 }, { wch: 10 }, { wch: 9 }, { wch: 13 }, { wch: 16 }, { wch: 13 }];
   XLSX.utils.book_append_sheet(wb, wsResumen, "Resumen");
   const wsDetalle = XLSX.utils.aoa_to_sheet(withCompanyHeader(detalleHeader, detalleRows));
-  wsDetalle["!cols"] = [{ wch: 8 }, { wch: 28 }, { wch: 12 }, { wch: 6 }, { wch: 12 }, { wch: 9 }, { wch: 9 }, { wch: 13 }, { wch: 11 }, { wch: 16 }, { wch: 18 }, { wch: 12 }];
+  wsDetalle["!cols"] = [{ wch: 8 }, { wch: 28 }, { wch: 20 }, { wch: 18 }, { wch: 12 }, { wch: 6 }, { wch: 12 }, { wch: 9 }, { wch: 9 }, { wch: 13 }, { wch: 11 }, { wch: 13 }, { wch: 11 }, { wch: 18 }, { wch: 12 }];
   XLSX.utils.book_append_sheet(wb, wsDetalle, "Detalle por día");
 
   return XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
@@ -2398,6 +2417,23 @@ app.get("/api/schedule-status", auth, (req, res) => {
   res.json({ emps, assignments });
 });
 
+// Horas extraordinarias (Cuarta fraccion I de la ley de registro electronico de
+// jornada, DOF 16/12/2026): lo que el empleado trabaja de mas sobre la duracion
+// de SU horario asignado (check_in_time -> check_out_time), no un numero fijo
+// igual para todos. Resta 24h si el turno cruza medianoche (ej. turno nocturno).
+function minOfDay(hhmm) {
+  if (!hhmm) return null;
+  const [h, m] = hhmm.split(':').map(Number);
+  return (h || 0) * 60 + (m || 0);
+}
+function ordinaryShiftHours(checkIn, checkOut) {
+  const a = minOfDay(checkIn), b = minOfDay(checkOut);
+  if (a == null || b == null) return null;
+  let mins = b - a;
+  if (mins <= 0) mins += 24 * 60;
+  return mins / 60;
+}
+
 function computeAttendanceReport(from, to) {
   const db = DB.getDb();
   const DAY_NAMES = ['dom','lun','mar','mie','jue','vie','sab'];
@@ -2406,15 +2442,17 @@ function computeAttendanceReport(from, to) {
   const end = new Date(to + 'T12:00:00');
   while (cur <= end) { dates.push(cur.toLocaleDateString('en-CA')); cur.setDate(cur.getDate()+1); }
   const emps = db.prepare(`
-    SELECT e.id, e.name, e.last_name, e.employee_number, e.photo,
-           s.id AS sched_id, s.name AS sched_name, s.check_in_time,
+    SELECT e.id, e.name, e.last_name, e.employee_number, e.photo, e.curp, e.rfc,
+           jt.name AS job_title_name,
+           s.id AS sched_id, s.name AS sched_name, s.check_in_time, s.check_out_time,
            s.tolerance_minutes, s.falta_minutes, s.days, s.type AS sched_type, s.group_shift_ids
     FROM employees e LEFT JOIN schedules s ON e.schedule_id=s.id
+    LEFT JOIN job_titles jt ON e.job_title_id=jt.id
     WHERE e.active=1 ORDER BY e.name, e.last_name
   `).all();
   const overrides = db.prepare(`
     SELECT sa.employee_id, sa.date, s.id AS sched_id, s.name AS sched_name,
-           s.check_in_time, s.tolerance_minutes, s.falta_minutes, s.days, s.type AS sched_type, s.group_shift_ids
+           s.check_in_time, s.check_out_time, s.tolerance_minutes, s.falta_minutes, s.days, s.type AS sched_type, s.group_shift_ids
     FROM schedule_assignments sa JOIN schedules s ON sa.schedule_id=s.id
     WHERE sa.date>=? AND sa.date<=?
   `).all(from, to);
@@ -2522,16 +2560,25 @@ function computeAttendanceReport(from, to) {
       const breakMins = breakMinsMap[dayKey] || 0;
       const descansoIn = breakFirstInMap[dayKey] || null;
       const descansoOut = breakLastOutMap[dayKey] || null;
-      let hours_worked = null, hours_break = null;
+      let hours_worked = null, hours_break = null, hours_ordinary = null, hours_extra = null;
       if (ci && co) {
         const mins = (new Date(co.timestamp.replace(' ','T')) - new Date(ci.timestamp.replace(' ','T'))) / 60000 - breakMins;
         if (mins > 0) hours_worked = Math.round(mins / 6) / 10; // 1 decimal
         if (breakMins > 0) hours_break = Math.round(breakMins / 6) / 10;
+        if (hours_worked != null) {
+          const ordinary = ordinaryShiftHours(expected.check_in_time, expected.check_out_time);
+          if (ordinary != null) {
+            hours_extra = Math.max(0, Math.round((hours_worked - ordinary) * 10) / 10);
+            hours_ordinary = Math.round(Math.min(hours_worked, ordinary) * 10) / 10;
+          } else {
+            hours_ordinary = hours_worked;
+          }
+        }
       }
-      return { date, dow, status, checkin_time: ci ? ci.timestamp.slice(11,16) : null, salida_time: co ? co.timestamp.slice(11,16) : null, checkin_ts: ci ? ci.timestamp : null, salida_ts: co ? co.timestamp : null, descanso_in_time: descansoIn ? descansoIn.slice(11,16) : null, descanso_out_time: descansoOut ? descansoOut.slice(11,16) : null, hours_worked, hours_break, detectedShiftName, deviation, expectedShiftName: expected.sched_name || null, schedule_id: expected.sched_id || null, shouldWork };
+      return { date, dow, status, checkin_time: ci ? ci.timestamp.slice(11,16) : null, salida_time: co ? co.timestamp.slice(11,16) : null, checkin_ts: ci ? ci.timestamp : null, salida_ts: co ? co.timestamp : null, descanso_in_time: descansoIn ? descansoIn.slice(11,16) : null, descanso_out_time: descansoOut ? descansoOut.slice(11,16) : null, hours_worked, hours_break, hours_ordinary, hours_extra, detectedShiftName, deviation, expectedShiftName: expected.sched_name || null, schedule_id: expected.sched_id || null, shouldWork };
     });
-    const s = days.reduce((a,d)=>{ if(d.status==='a_tiempo')a.aT++; else if(d.status==='retardo')a.ret++; else if(d.status==='falta')a.falt++; if(d.deviation)a.dev++; if(d.hours_worked)a.totalHrs=Math.round((a.totalHrs+d.hours_worked)*10)/10; if(d.hours_break)a.totalBreakHrs=Math.round((a.totalBreakHrs+d.hours_break)*10)/10; return a; },{aT:0,ret:0,falt:0,dev:0,totalHrs:0,totalBreakHrs:0});
-    return { id:emp.id, name:[emp.name,emp.last_name].filter(Boolean).join(' '), employee_number:emp.employee_number, photo:emp.photo, defaultShift:emp.sched_name||'—', days, summary:s };
+    const s = days.reduce((a,d)=>{ if(d.status==='a_tiempo')a.aT++; else if(d.status==='retardo')a.ret++; else if(d.status==='falta')a.falt++; if(d.deviation)a.dev++; if(d.hours_worked)a.totalHrs=Math.round((a.totalHrs+d.hours_worked)*10)/10; if(d.hours_break)a.totalBreakHrs=Math.round((a.totalBreakHrs+d.hours_break)*10)/10; if(d.hours_extra)a.totalExtraHrs=Math.round((a.totalExtraHrs+d.hours_extra)*10)/10; return a; },{aT:0,ret:0,falt:0,dev:0,totalHrs:0,totalBreakHrs:0,totalExtraHrs:0});
+    return { id:emp.id, name:[emp.name,emp.last_name].filter(Boolean).join(' '), employee_number:emp.employee_number, photo:emp.photo, curp:emp.curp||null, rfc:emp.rfc||null, job_title:emp.job_title_name||null, defaultShift:emp.sched_name||'—', days, summary:s };
   });
   return { dates, report };
 }
