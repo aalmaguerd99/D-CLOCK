@@ -5,26 +5,37 @@
 // abrir ningun puerto). Las credenciales de la BD solo viven en config.json, nunca
 // se mandan ni se guardan en D-CLOCK.
 //
-// Diseñado para ejecutarse una vez y salir — prograpramalo en el Programador de
-// tareas de Windows cada N minutos (mismo intervalo que "Cada cuantos minutos" en
-// D-CLOCK). No necesita quedarse corriendo como servicio.
+// Se distribuye como un .exe empacado (ver package.json, script "build") que ya
+// trae Node adentro — no requiere tener Node instalado en la PC del cliente.
 //
-// Uso:
-//   1. npm install
-//   2. copia config.example.json a config.json y llena tus datos
-//   3. node agent.js   (o agenda esto en el Programador de tareas)
+// Primer uso (doble clic, o "DClockAgent.exe"): si config.json no tiene credenciales
+// de la BD, pide los datos por consola, los guarda, se registra solo en el
+// Programador de tareas de Windows (cada N minutos) y hace una primera sincronizada.
+// Usos siguientes: el Programador de tareas lo vuelve a llamar con "--task" (sin
+// preguntas, sin pausa) cada N minutos. Correrlo de nuevo a mano (doble clic) sin
+// "--task" hace una sincronizada de prueba y muestra el resultado.
 const fs = require("fs");
 const path = require("path");
+const readline = require("readline/promises");
+const { execFileSync } = require("child_process");
 const sql = require("mssql");
 
-const CONFIG_PATH = path.join(__dirname, "config.json");
+const EXE_PATH = process.pkg ? process.execPath : __filename;
+const BASE_DIR = path.dirname(EXE_PATH);
+const CONFIG_PATH = path.join(BASE_DIR, "config.json");
+const TASK_NAME = "D-CLOCK Agente Checador Fisico";
 const BATCH_SIZE = 1000;
+const isTaskRun = process.argv.includes("--task");
+const isUninstall = process.argv.includes("--uninstall");
 
 function loadConfig() {
   if (!fs.existsSync(CONFIG_PATH)) {
-    throw new Error(`No existe ${CONFIG_PATH} — copia config.example.json a config.json y llenalo`);
+    throw new Error(`No existe ${CONFIG_PATH} — vuelve a descargar el agente desde D-CLOCK`);
   }
   return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
+}
+function saveConfig(cfg) {
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
 }
 
 async function fetchJson(url, opts) {
@@ -48,31 +59,71 @@ async function seedInitialCursor(pool, cfg) {
   return cfg.cursor_type === "int" ? String(mx) : (mx instanceof Date ? mx.toISOString() : String(mx));
 }
 
-async function main() {
-  const local = loadConfig();
-  if (!local.dclock_url || !local.source_id || !local.agent_token) {
-    throw new Error("config.json incompleto: faltan dclock_url, source_id o agent_token");
-  }
-  const base = local.dclock_url.replace(/\/+$/, "");
-  const headers = { "X-Agent-Token": local.agent_token, "Content-Type": "application/json" };
+// ── Asistente de primera instalacion: pide las credenciales de la BD del
+// checador, las guarda y registra la tarea programada. No toca nada de D-CLOCK
+// (dclock_url/source_id/agent_token ya vienen listos en el config.json del zip).
+async function installWizard(cfg) {
+  console.log("=== Instalacion del agente D-CLOCK ===");
+  console.log(`Fuente: ${cfg.dclock_url} (id ${cfg.source_id})`);
+  console.log("Faltan los datos de conexion al SQL Server del checador fisico.\n");
 
-  console.log(`[agent] pidiendo configuracion de la fuente ${local.source_id} a D-CLOCK...`);
-  const cfg = await fetchJson(`${base}/api/agent/physical-sources/${local.source_id}/config`, { headers });
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const ask = async (q, def) => {
+    const a = (await rl.question(def ? `${q} [${def}]: ` : `${q}: `)).trim();
+    return a || def || "";
+  };
+  cfg.sql = cfg.sql || {};
+  cfg.sql.host = await ask("Host o IP del SQL Server", cfg.sql.host);
+  cfg.sql.port = Number(await ask("Puerto", String(cfg.sql.port || 1433))) || 1433;
+  cfg.sql.database = await ask("Base de datos", cfg.sql.database);
+  cfg.sql.user = await ask("Usuario", cfg.sql.user);
+  cfg.sql.password = await ask("Contraseña", cfg.sql.password);
+  cfg.sql.encrypt = /^s(i|í)?$/i.test(await ask("¿Usa cifrado (encrypt)? s/n", cfg.sql.encrypt ? "s" : "n"));
+  rl.close();
 
-  if (!cfg.active) {
+  saveConfig(cfg);
+  console.log("\nConfiguracion guardada.");
+
+  registerScheduledTask(cfg.poll_interval_minutes || 5);
+  console.log(`Tarea programada "${TASK_NAME}" creada (cada ${cfg.poll_interval_minutes || 5} min).\n`);
+  return cfg;
+}
+
+function registerScheduledTask(intervalMinutes) {
+  const exe = EXE_PATH;
+  try { execFileSync("schtasks", ["/delete", "/tn", TASK_NAME, "/f"], { stdio: "ignore" }); } catch {}
+  execFileSync("schtasks", [
+    "/create", "/tn", TASK_NAME,
+    "/tr", `"${exe}" --task`,
+    "/sc", "minute", "/mo", String(Math.max(1, Number(intervalMinutes) || 5)),
+    "/rl", "highest", "/f",
+  ]);
+}
+function unregisterScheduledTask() {
+  execFileSync("schtasks", ["/delete", "/tn", TASK_NAME, "/f"], { stdio: "ignore" });
+}
+
+async function runOnce(cfg) {
+  const base = cfg.dclock_url.replace(/\/+$/, "");
+  const headers = { "X-Agent-Token": cfg.agent_token, "Content-Type": "application/json" };
+
+  console.log(`[agent] pidiendo configuracion de la fuente ${cfg.source_id} a D-CLOCK...`);
+  const remote = await fetchJson(`${base}/api/agent/physical-sources/${cfg.source_id}/config`, { headers });
+
+  if (!remote.active) {
     console.log("[agent] fuente inactiva en D-CLOCK, no hago nada.");
     return;
   }
 
-  console.log(`[agent] conectando a ${local.sql.host}:${local.sql.port}/${local.sql.database}...`);
+  console.log(`[agent] conectando a ${cfg.sql.host}:${cfg.sql.port}/${cfg.sql.database}...`);
   const pool = await new sql.ConnectionPool({
-    server: local.sql.host,
-    port: Number(local.sql.port) || 1433,
-    database: local.sql.database,
-    user: local.sql.user,
-    password: local.sql.password,
+    server: cfg.sql.host,
+    port: Number(cfg.sql.port) || 1433,
+    database: cfg.sql.database,
+    user: cfg.sql.user,
+    password: cfg.sql.password,
     options: {
-      encrypt: !!local.sql.encrypt,
+      encrypt: !!cfg.sql.encrypt,
       trustServerCertificate: true,
       useUTC: false, // igual que D-CLOCK: queremos la hora de pared tal cual la guardo el checador
     },
@@ -82,21 +133,21 @@ async function main() {
   }).connect();
 
   try {
-    const lastCursor = cfg.last_cursor_value || await seedInitialCursor(pool, cfg);
+    const lastCursor = remote.last_cursor_value || await seedInitialCursor(pool, remote);
     const request = pool.request();
-    if (cfg.cursor_type === "int") request.input("lastCursor", sql.BigInt, BigInt(Math.trunc(Number(lastCursor))));
+    if (remote.cursor_type === "int") request.input("lastCursor", sql.BigInt, BigInt(Math.trunc(Number(lastCursor))));
     else request.input("lastCursor", sql.DateTime2, new Date(String(lastCursor).replace(" ", "T") + (String(lastCursor).includes("Z") ? "" : "Z")));
 
     const q = `
-      SELECT TOP (${BATCH_SIZE}) * FROM (${baseSubquery(cfg.query)}) d99src
-      WHERE d99src.[${cfg.cursor_column}] > @lastCursor
-      ORDER BY d99src.[${cfg.cursor_column}] ASC
+      SELECT TOP (${BATCH_SIZE}) * FROM (${baseSubquery(remote.query)}) d99src
+      WHERE d99src.[${remote.cursor_column}] > @lastCursor
+      ORDER BY d99src.[${remote.cursor_column}] ASC
     `;
     const result = await request.query(q);
     const rows = result.recordset;
     console.log(`[agent] ${rows.length} renglon(es) nuevo(s) desde el ultimo cursor. Empujando a D-CLOCK...`);
 
-    const push = await fetchJson(`${base}/api/agent/physical-sources/${local.source_id}/push`, {
+    const push = await fetchJson(`${base}/api/agent/physical-sources/${cfg.source_id}/push`, {
       method: "POST",
       headers,
       body: JSON.stringify({ rows }),
@@ -107,7 +158,39 @@ async function main() {
   }
 }
 
-main().catch((e) => {
-  console.error("[agent] ERROR:", e.message);
-  process.exit(1);
-});
+async function pause() {
+  if (isTaskRun) return; // corrida desatendida (Programador de tareas): no hay quien lea la pausa
+  try {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    await rl.question("\nPresiona Enter para cerrar...");
+    rl.close();
+  } catch {}
+}
+
+async function main() {
+  if (isUninstall) {
+    unregisterScheduledTask();
+    console.log(`Tarea programada "${TASK_NAME}" eliminada. Borra esta carpeta si ya no vas a usar el agente.`);
+    return;
+  }
+
+  let cfg = loadConfig();
+  if (!cfg.dclock_url || !cfg.source_id || !cfg.agent_token) {
+    throw new Error("config.json incompleto: faltan dclock_url, source_id o agent_token — vuelve a descargar el agente desde D-CLOCK");
+  }
+
+  if (!cfg.sql?.host) {
+    if (isTaskRun) throw new Error("Falta configurar la conexion a la BD — corre el agente sin --task para completar la instalacion");
+    cfg = await installWizard(cfg);
+  }
+
+  await runOnce(cfg);
+}
+
+main()
+  .then(() => pause())
+  .catch(async (e) => {
+    console.error("[agent] ERROR:", e.message);
+    await pause();
+    process.exit(1);
+  });

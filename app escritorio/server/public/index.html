@@ -2465,7 +2465,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
                 <div id="psm-push-block" style="display:none">
                   <div style="font-weight:700;font-size:12.5px;margin:16px 0 6px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px">Agente local</div>
                   <div style="font-size:11.5px;color:var(--muted);line-height:1.6;background:var(--bg);padding:10px;border-radius:8px">
-                    Las credenciales de su base de datos no se guardan aquí — van solo en la configuración del agente, dentro de su red. Guarda esta fuente primero para generar el token, luego descarga/configura el agente con <code>physical-clock-agent</code> (carpeta del instalador).
+                    Las credenciales de su base de datos no se guardan aquí — se piden y se guardan solo dentro del agente, en su red. Guarda esta fuente primero para generar el token.
                   </div>
                   <div id="psm-agent-token-row" style="display:none;margin-top:10px">
                     <div class="form-row"><label class="lbl">Token del agente</label>
@@ -2475,7 +2475,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
                         <button type="button" class="btn btn-sm btn-ghost" onclick="regenerateAgentToken()">Regenerar</button>
                       </div>
                     </div>
-                    <div style="font-size:11.5px;color:var(--muted);margin-top:4px">Pega este token y el id de fuente (<span id="psm-agent-srcid"></span>) en <code>config.json</code> del agente, o descárgalo ya configurado:</div>
+                    <div style="font-size:11.5px;color:var(--muted);margin-top:4px">Descarga el agente (ya viene configurado con este token). En la PC del checador: descomprime, doble clic en <code>DClockAgent.exe</code> y sigue las instrucciones — no necesita instalar nada más.</div>
                     <button type="button" class="btn btn-sm" style="margin-top:8px" onclick="downloadAgentPackage()">Descargar agente (.zip)</button>
                   </div>
                 </div>

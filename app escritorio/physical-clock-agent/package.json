@@ -3,13 +3,23 @@
   "version": "1.0.0",
   "description": "Agente local: lee checadas de la BD del cliente y las empuja a D-CLOCK por HTTPS",
   "main": "agent.js",
+  "bin": "agent.js",
   "scripts": {
-    "start": "node agent.js"
+    "start": "node agent.js",
+    "build": "pkg . --targets node18-win-x64 --output dist/DClockAgent.exe"
   },
   "engines": {
     "node": ">=18"
   },
   "dependencies": {
     "mssql": "^12.8.4"
+  },
+  "devDependencies": {
+    "@yao-pkg/pkg": "^6.26.3"
+  },
+  "pkg": {
+    "assets": [
+      "node_modules/tedious/**/*"
+    ]
   }
 }

@@ -1798,27 +1798,53 @@ app.get("/api/admin/physical-sources/:id/agent-package", auth, (req, res) => {
   if (src.mode !== "push") return res.status(400).json({ error: "Esta fuente no usa modo agente" });
   if (!src.agent_token) return res.status(400).json({ error: "La fuente no tiene token de agente, guardala de nuevo" });
 
-  const archiver = require("archiver");
   const agentDir = path.join(__dirname, "..", "physical-clock-agent");
+  const exePath = path.join(agentDir, "dist", "DClockAgent.exe");
+  if (!fs.existsSync(exePath)) {
+    return res.status(500).json({ error: "El agente no esta compilado en este servidor (falta dist/DClockAgent.exe)" });
+  }
+
+  const archiver = require("archiver");
   const dclockUrl = `${req.protocol}://${req.get("host")}`;
   const config = {
     dclock_url: dclockUrl,
     source_id: src.id,
     agent_token: src.agent_token,
-    sql: {
-      host: "", port: 1433, database: "", user: "", password: "", encrypt: false,
-    },
+    // sql se llena solo: al correr DClockAgent.exe por primera vez, si no hay
+    // datos de conexion te los pide por consola y los guarda aqui.
+    sql: null,
+    poll_interval_minutes: src.poll_interval_minutes || 5,
   };
+  const leeme = `D-CLOCK — Agente local de checador fisico
+=========================================
+
+1. Copia esta carpeta completa a una PC dentro de la red del checador (la
+   misma red donde esta el SQL Server).
+2. Haz doble clic en DClockAgent.exe.
+3. La primera vez te va a pedir los datos de conexion al SQL Server del
+   checador (host, puerto, base de datos, usuario, contraseña). Los llena y
+   listo: el agente se registra solo en el Programador de tareas de Windows
+   (cada ${src.poll_interval_minutes || 5} minutos) y hace una primera sincronizada.
+4. Para probarlo de nuevo a mano, vuelve a hacer doble clic — hace una
+   sincronizada y te muestra el resultado antes de cerrarse.
+
+No necesitas instalar Node.js ni nada mas. Las credenciales de la base de
+datos solo se guardan en esta carpeta (config.json), nunca se mandan a
+D-CLOCK.
+
+Para desinstalar: abre una consola en esta carpeta y corre
+"DClockAgent.exe --uninstall" (quita la tarea programada), luego borra la
+carpeta.
+`;
 
   const safeName = String(src.name || "checador").replace(/[^a-z0-9_-]+/gi, "_");
   res.attachment(`agente-dclock-${safeName}.zip`);
   const archive = archiver("zip", { zlib: { level: 9 } });
   archive.on("error", (e) => { try { res.status(500).end(); } catch {} console.error("[agent-package]", e.message); });
   archive.pipe(res);
-  archive.file(path.join(agentDir, "agent.js"), { name: "agent.js" });
-  archive.file(path.join(agentDir, "package.json"), { name: "package.json" });
-  archive.file(path.join(agentDir, "README.md"), { name: "README.md" });
+  archive.file(exePath, { name: "DClockAgent.exe" });
   archive.append(JSON.stringify(config, null, 2), { name: "config.json" });
+  archive.append(leeme, { name: "LEEME.txt" });
   archive.finalize();
 });
 app.delete("/api/admin/physical-sources/:id", auth, async (req, res) => {
